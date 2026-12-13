@@ -43,7 +43,7 @@ def scan_collection(col, config, selected_ids=(), cancel=None, progress=None, pr
             check()
             ids = set(col.find_notes(source_query(config, source)))
             ids -= excluded
-            if operation == "within":
+            if operation == "within" or (operation == "against" and config.get("mode") == "cross" and index == 0):
                 ids &= selected
             counts.append(len(ids))
             samples.append(None)

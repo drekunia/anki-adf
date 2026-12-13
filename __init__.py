@@ -305,7 +305,6 @@ class CheckerDialog(QDialog):
         cross = self.mode.currentData() == 'cross'
         for i, row in enumerate(self.rows):
             row.setVisible(not cross or i < 2)
-            row.setTitle(f'Source {chr(65 + i)}' if cross else f'Field {i + 1}')
             row.remove.setVisible(not cross)
             row.remove.setEnabled(len(self.rows) > 1)
         self.add.setVisible(not cross)
@@ -318,12 +317,25 @@ class CheckerDialog(QDialog):
         if self.preview_cancel:
             self.preview_cancel.set()
         self.preview_timer.stop()
-        operation, count = self.operation.currentData(), len(self.selected_ids())
+        operation, mode, count = self.operation.currentData(), self.mode.currentData(), len(self.selected_ids())
+        cross = mode == 'cross'
+        for i, row in enumerate(self.rows):
+            if cross:
+                suffix = ' (selected notes)' if operation == 'against' and i == 0 else (' (collection)' if operation == 'against' and i == 1 else '')
+                row.setTitle(f'Source {chr(65 + i)}{suffix}')
+            else:
+                row.setTitle(f'Field {i + 1}')
         self.scope_decks.setVisible(operation == 'decks')
         self.ignore_label.setText(f'{len(ignored_pairs()):,} intentional note-pair overlaps ignored in this profile')
-        self.scope_hint.setText('Every source filters within this scope. Decks include subdecks.' if operation in ('collection', 'decks') else
-            f'{count:,} selected notes. ' + ('Compare within this selection.' if operation == 'within' else
-            'Only pairs involving a selected note are returned. Scope and source filters apply to both sides.'))
+        if operation in ('collection', 'decks'):
+            hint = 'Every source filters within this scope. Decks include subdecks.'
+        elif operation == 'within':
+            hint = f'{count:,} selected notes. Compare within this selection.'
+        elif cross:
+            hint = f'{count:,} selected notes. Source A is restricted to selected notes and compared against Source B in the collection.'
+        else:
+            hint = f'{count:,} selected notes. Only pairs involving a selected note are returned. Source filters apply to every field.'
+        self.scope_hint.setText(hint)
         valid = (bool(self.active_rows()) and all(row.valid() for row in self.active_rows())
                  and (operation != 'decks' or bool(self.config()['decks'])))
         message = 'Choose a valid note type, deck and field for each source.'
