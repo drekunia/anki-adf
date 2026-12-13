@@ -1,6 +1,5 @@
 """Grouped results, side-by-side note inspection, and explicit bulk actions."""
 import html
-import re
 from datetime import datetime
 import aqt
 from aqt import gui_hooks, mw
@@ -12,6 +11,8 @@ from aqt.utils import askUser, qconnect, showInfo, showWarning, tooltip
 from .duplicate_core import group_matches, normalize, save_report, tag_targets
 from .browser_window import browser_window
 from .preferences import settings, save_settings, ignore_pairs
+from .tag_logic import merge_note_tags, note_matches_tag_state, parse_tags, partition_tag_status
+from .tag_picker import TagPicker
 
 STATUS = {'match': 'Exact text match', 'normalized-match': 'Normalized match',
           'reading-mismatch': 'Reading mismatch', 'spelling-mismatch': 'Spelling mismatch',
@@ -82,8 +83,8 @@ class ResultsDialog(QDialog):
         line = QHBoxLayout()
         self.tags = QComboBox(self)
         for label, value in [('Any tag state', None), ('Only already-tagged notes', 'tagged'),
-                             ('Only notes missing tag', 'untagged')]: self.tags.addItem(label, value)
-        self.tags.setToolTip('Uses the tag entered under Bulk actions. Groups remain visible for context; tagging is restricted to notes matching this filter.')
+                             ('Only notes missing tags', 'untagged')]: self.tags.addItem(label, value)
+        self.tags.setToolTip('Uses the tags entered under Bulk actions. Already-tagged notes have all selected tags; notes missing tags lack at least one. Groups remain visible for context; tagging is restricted to notes matching this filter.')
         self.minimum = QSpinBox(self)
         self.minimum.setRange(2, 1000000)
         self.minimum.setValue(2)
@@ -153,16 +154,15 @@ class ResultsDialog(QDialog):
         bulk = QGroupBox('Bulk actions — apply to checked notes in visible groups', self)
         bulk_layout = QVBoxLayout(bulk)
         line = QHBoxLayout()
-        self.tag = QLineEdit(self)
-        self.tag.setPlaceholderText('duplicate')
-        self.tag.setToolTip('Leave empty to use the default tag: duplicate.')
+        self.tag = TagPicker(self)
+        self.tag.setToolTip('Enter space-separated tags or pick from existing collection tags. Leave empty to use the default tag: duplicate.')
         self.side = QComboBox(self)
         self.side.addItem('Both / all sources', None)
         for i, source in enumerate(result.get('config', {}).get('sources', [])):
             label = f"Source {chr(65 + i)}" if result.get('config', {}).get('mode') == 'cross' else f"Field {i + 1}"
             self.side.addItem(f"{label}: {source.get('model') or 'Any type'} → {source['field']}", i)
         self.tag_button = QPushButton('Tag 0 notes', self)
-        line.addWidget(QLabel('Tag:'))
+        line.addWidget(QLabel('Tags:'))
         line.addWidget(self.tag, 1)
         line.addWidget(QLabel('Target:'))
         line.addWidget(self.side, 2)
@@ -205,7 +205,7 @@ class ResultsDialog(QDialog):
                                 (self.types, 'currentIndexChanged'), (self.tags, 'currentIndexChanged'),
                                 (self.minimum, 'valueChanged')]:
             qconnect(getattr(control, signal), self.filter)
-        qconnect(self.tag.textChanged, self.filter)
+        qconnect(self.tag.changed, self.filter)
         qconnect(self.side.currentIndexChanged, self.update_checked)
         qconnect(self.sorting.currentIndexChanged, self.apply_sort)
         qconnect(check.clicked, lambda: self.set_checks(True))
@@ -215,7 +215,9 @@ class ResultsDialog(QDialog):
         qconnect(search_again.clicked, self.search_again)
         qconnect(self.tag_button.clicked, self.tag_notes)
         qconnect(close.clicked, self.close)
-        qconnect(self.finished, self.save_geometry)
+        qconnect(self.finished, self._on_finished)
+        _open_results.add(self)
+        self.refresh_collection_tags()
         self.populate()
 
     def populate(self):
@@ -266,6 +268,8 @@ class ResultsDialog(QDialog):
         self.updating = True
         self.result, self.groups = result, group_matches(result['matches'])
         self.search.clear()
+        self.tag.clear()
+        self.refresh_collection_tags()
         for combo in (self.status, self.types, self.tags):
             combo.setCurrentIndex(0)
         self.minimum.setValue(2)
@@ -334,25 +338,31 @@ class ResultsDialog(QDialog):
                 output.append('<h4>' + html.escape(name) + '</h4><p>' + html.escape(plain).replace('\n', '<br>') + '</p>')
             viewer.setHtml(''.join(output))
 
-    def effective_tag(self):
-        return self.tag.text().strip() or 'duplicate'
+    def refresh_collection_tags(self):
+        tags_manager = getattr(mw.col, 'tags', None) if mw.col is not None else None
+        if tags_manager is not None and hasattr(tags_manager, 'all'):
+            self.tag.set_collection_tags(tags_manager.all())
+
+    def effective_tags(self):
+        return self.tag.effective_tags()
 
     def filter(self, *_):
         if self.updating:
             return
         text, status, kind, tag_state = self.search.text().casefold(), self.status.currentData(), self.types.currentData(), self.tags.currentData()
-        tag = self.effective_tag().casefold()
+        parsed = self.tag.parsed()
+        active_tag_state = tag_state if parsed.is_valid else None
         metadata = self.result.get('metadata', {})
         for item, group in zip(self.items, self.groups):
             content = group['value'] + ' ' + ' '.join(note['model'] + ' ' + ' '.join(note['fields']) + ' ' +
                 ' '.join(metadata.get(nid, {}).get('decks', [])) for nid, note in group['notes'].items())
-            models = {note['model'] for note in group['notes'].values()}
             pair_kinds = {'same' if m['left_model'] == m['right_model'] else 'cross' for m in group['matches']}
-            tags = [tag in {t.casefold() for t in metadata.get(nid, {}).get('tags', [])} for nid in group['notes']]
+            tags = [note_matches_tag_state(metadata.get(nid, {}).get('tags', []), parsed.effective_tags, 'tagged')
+                    for nid in group['notes']]
             match = (text in content.casefold() and len(group['notes']) >= self.minimum.value()
                      and (not status or status in group['statuses'] or status == 'review' and bool(group['statuses'] & REVIEW))
                      and (not kind or kind in pair_kinds)
-                     and (not tag_state or tag_state == 'tagged' and any(tags) or tag_state == 'untagged' and not all(tags)))
+                     and (not active_tag_state or active_tag_state == 'tagged' and any(tags) or active_tag_state == 'untagged' and not all(tags)))
             item.setHidden(not match)
         self.update_checked()
 
@@ -404,22 +414,33 @@ class ResultsDialog(QDialog):
                 include_spelling=self.review_options['spelling-mismatch'].isChecked(),
                 include_missing=self.review_options['missing-reading'].isChecked(), only_source=self.side.currentData())))
         tag_state = self.tags.currentData()
-        if tag_state:
-            tag = self.effective_tag().casefold()
-            ids = {nid for nid in ids if (tag in {t.casefold() for t in self.result['metadata'][nid]['tags']}) == (tag_state == 'tagged')}
+        parsed = self.tag.parsed()
+        if tag_state and parsed.is_valid:
+            ids = {nid for nid in ids if note_matches_tag_state(self.result['metadata'][nid]['tags'], parsed.effective_tags, tag_state)}
         return ids
 
     def update_checked(self, *_):
         if self.updating:
             return
         ids = self.targets()
-        tag = self.effective_tag().casefold()
-        old = sum(tag in {t.casefold() for t in self.result.get('metadata', {}).get(nid, {}).get('tags', [])} for nid in ids)
+        parsed = self.tag.parsed()
         groups = len(self.checked_groups())
         checked = len({nid for _, selected in self.checked_groups() for nid in selected})
-        self.checked_label.setText(f'{groups:,} groups selected · {checked:,} notes checked · {len(ids):,} notes will be tagged ({len(ids)-old:,} new, {old:,} already tagged)')
         self.tag_button.setText(f'Tag {len(ids):,} notes')
-        self.tag_button.setEnabled(bool(ids) and bool(tag) and not re.search(r'\s', tag))
+        if not parsed.is_valid:
+            bad = ', '.join(f'"{t}"' for t in parsed.invalid_tags)
+            self.checked_label.setText(f'{groups:,} groups selected · {checked:,} notes checked · Invalid tag: {bad} (empty :: segment)')
+            self.tag_button.setEnabled(False)
+            return
+        effective = parsed.effective_tags
+        note_tags = {nid: self.result.get('metadata', {}).get(nid, {}).get('tags', []) for nid in ids}
+        already, missing = partition_tag_status(note_tags, effective)
+        if len(effective) == 1:
+            counts = f'{len(missing):,} new, {len(already):,} already tagged'
+        else:
+            counts = f'{len(missing):,} to update, {len(already):,} already have all'
+        self.checked_label.setText(f'{groups:,} groups selected · {checked:,} notes checked · {len(ids):,} notes will be tagged ({counts})')
+        self.tag_button.setEnabled(bool(ids) and bool(effective))
 
     def group_clicked(self, item, _column):
         state = getattr(self.tree, 'pressed_state', None)
@@ -469,22 +490,49 @@ class ResultsDialog(QDialog):
         except OSError as exc: showWarning(f'Could not export CSV:\n{exc}', parent=self)
 
     def tag_notes(self):
-        ids, tag = sorted(self.targets()), self.effective_tag()
-        if not ids or not tag or re.search(r'\s', tag): return
-        # Re-read tags before confirmation so counts do not rely on the snapshot.
-        def confirm(existing):
-            old = sum(tag.casefold() in {t.casefold() for t in tags} for tags in existing.values())
-            if not askUser(f"Tag {len(existing):,} notes with '{tag}'?\n{len(existing)-old:,} new · {old:,} already tagged\nExisting tags are retained. Undo is available in Anki.", parent=self): return
+        parsed = self.tag.parsed()
+        ids = sorted(self.targets())
+        if not ids or not parsed.is_valid or not parsed.effective_tags:
+            return
+        raw_effective = ' '.join(parsed.effective_tags)
+        # Re-read tags before confirmation so counts and new-tag warnings do not rely on the snapshot.
+        def read_live(col):
+            existing = {nid: list(col.get_note(nid).tags) for nid in ids}
+            collection_tags = list(col.tags.all()) if hasattr(col, 'tags') and hasattr(col.tags, 'all') else self.tag.collection_tags()
+            return existing, collection_tags
+        def confirm(payload):
+            existing, live_collection_tags = payload
+            live_parsed = parse_tags(raw_effective, live_collection_tags, self.tag.default_tag)
+            applied = live_parsed.effective_tags
+            already, missing = partition_tag_status(existing, applied)
+            if len(applied) == 1:
+                lines = [f"Tag {len(existing):,} notes with '{applied[0]}'?",
+                         f"{len(missing):,} new · {len(already):,} already tagged"]
+            else:
+                lines = [f"Tag {len(existing):,} notes with {len(applied)} tags: {', '.join(applied)}?",
+                         f"{len(missing):,} to update · {len(already):,} already have all"]
+            if live_parsed.new_tags:
+                label = 'New tag to be created' if len(live_parsed.new_tags) == 1 else 'New tags to be created'
+                lines.append(f"{label}: {', '.join(live_parsed.new_tags)}")
+            lines.append('Existing tags are retained. Undo is available in Anki.')
+            if not askUser('\n'.join(lines), parent=self):
+                return
+            tag_string = ' '.join(applied)
             def success(_):
                 for nid in existing:
-                    self.result['metadata'][nid]['tags'] = list(set(existing[nid] + [tag]))
+                    self.result['metadata'][nid]['tags'] = merge_note_tags(existing[nid], applied)
+                self.refresh_collection_tags()
                 self.filter()
                 self.render_details()
                 tooltip(f'Tagged {len(existing):,} notes.', parent=self)
-            CollectionOp(parent=self, op=lambda col: col.tags.bulk_add(list(existing), tag)).success(success).failure(
+            CollectionOp(parent=self, op=lambda col: col.tags.bulk_add(list(existing), tag_string)).success(success).failure(
                 lambda exc: showWarning(f'Could not apply tags:\n{exc}')).run_in_background()
-        QueryOp(parent=self, op=lambda col: {nid: list(col.get_note(nid).tags) for nid in ids}, success=confirm).failure(
+        QueryOp(parent=self, op=read_live, success=confirm).failure(
             lambda exc: showWarning(f'Could not read current note tags:\n{exc}')).run_in_background()
+
+    def _on_finished(self, *_):
+        _open_results.discard(self)
+        self.save_geometry()
 
     def save_geometry(self, *_):
         data = settings()
@@ -496,15 +544,20 @@ class ResultsDialog(QDialog):
 def show_results(result, parent=None):
     dialog = ResultsDialog(result, parent=browser_window(parent))
     mw.garbage_collect_on_dialog_finish(dialog)
-    _open_results.add(dialog)
-    qconnect(dialog.finished, lambda _: _open_results.discard(dialog))
     dialog.show()
     dialog.raise_()
     dialog.activateWindow()
+
+
+def _refresh_open_results_tags(changes, _handler):
+    if getattr(changes, 'tag', False):
+        for dialog in list(_open_results):
+            dialog.refresh_collection_tags()
 
 
 def _close_results():
     for dialog in list(_open_results): dialog.close()
 
 
+gui_hooks.operation_did_execute.append(_refresh_open_results_tags)
 gui_hooks.profile_will_close.append(_close_results)
