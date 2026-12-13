@@ -1,5 +1,7 @@
 """Pure window sizing, screen clamping, splitter scaling, and state persistence."""
 
+DEFAULT_FRAME_MARGINS = (16, 48)
+
 
 def _valid_pair(value):
     if not isinstance(value, (list, tuple)) or len(value) != 2:
@@ -13,7 +15,7 @@ def _valid_pair(value):
     return first, second
 
 
-def fit_window(desired_size, minimum_size, available_rect, frame_margins=(16, 48), parent_rect=None, default_size=None):
+def fit_window(desired_size, minimum_size, available_rect, frame_margins=DEFAULT_FRAME_MARGINS, parent_rect=None, default_size=None):
     avail_x, avail_y, avail_w, avail_h = (int(v) for v in available_rect)
     frame_w, frame_h = max(0, int(frame_margins[0])), max(0, int(frame_margins[1]))
     max_client_w = max(1, avail_w - frame_w)
@@ -58,12 +60,10 @@ def scale_split(saved_split, total_width, default_split=(400, 640)):
     return [left, right]
 
 
-def record_window_state(data, size_key, maximized_key, normal_size, is_maximized, is_minimized=False):
+def record_window_state(data, size_key, maximized_key, normal_size, is_maximized):
     updated = dict(data)
     valid_size = _valid_pair(normal_size)
-    if valid_size is not None and not is_minimized:
-        updated[size_key] = [valid_size[0], valid_size[1]]
-    elif valid_size is not None and size_key not in updated:
+    if valid_size is not None:
         updated[size_key] = [valid_size[0], valid_size[1]]
     updated[maximized_key] = bool(is_maximized)
     return updated

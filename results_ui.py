@@ -10,7 +10,7 @@ from aqt.qt import (QCheckBox, QComboBox, QDialog, QFileDialog, QGroupBox, QHBox
                     QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget, Qt)
 from aqt.utils import askUser, qconnect, showInfo, showWarning, tooltip
 from .duplicate_core import group_matches, normalize, save_report, tag_targets
-from .browser_window import browser_window, prepare_dialog, save_dialog_state, track_normal_size
+from .browser_window import browser_window, prepare_dialog, save_dialog_state, show_dialog, track_normal_size
 from .preferences import settings, save_settings, ignore_pairs
 from .window_fit import scale_split
 
@@ -531,10 +531,7 @@ def show_results(result, parent=None):
     mw.garbage_collect_on_dialog_finish(dialog)
     _open_results.add(dialog)
     qconnect(dialog.finished, lambda _: _open_results.discard(dialog))
-    if getattr(dialog, '_restore_maximized', False):
-        dialog.showMaximized()
-    else:
-        dialog.show()
+    show_dialog(dialog)
     dialog.raise_()
     dialog.activateWindow()
 

@@ -135,9 +135,18 @@ class RecordWindowStateTests(unittest.TestCase):
         original = {'results_size': [1040, 720], 'results_maximized': False}
         updated = window_fit.record_window_state(
             original, 'results_size', 'results_maximized',
-            normal_size=(0, 0), is_maximized=False, is_minimized=True,
+            normal_size=(0, 0), is_maximized=False,
         )
         self.assertEqual(updated['results_size'], [1040, 720])
+        self.assertIs(updated['results_maximized'], False)
+
+    def test_minimized_close_saves_valid_tracked_normal_size(self):
+        original = {'results_size': [1040, 720], 'results_maximized': False}
+        updated = window_fit.record_window_state(
+            original, 'results_size', 'results_maximized',
+            normal_size=(900, 620), is_maximized=False,
+        )
+        self.assertEqual(updated['results_size'], [900, 620])
         self.assertIs(updated['results_maximized'], False)
 
 

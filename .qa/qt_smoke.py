@@ -285,6 +285,7 @@ assert configuration['main_maximized'] is False
 
 configuration['results_size'] = [920, 620]
 configuration['results_maximized'] = False
+configuration['results_split'] = [300, 700]
 result_module.show_results(copy.deepcopy(result), parent=browser)
 res_win = next(dialog for dialog in result_module._open_results if dialog.isVisible())
 app.processEvents()
@@ -292,6 +293,10 @@ normal_res = [res_win.width(), res_win.height()]
 res_win.showMaximized()
 app.processEvents()
 assert res_win.isMaximized()
+# Proportional splitter scaling holds across live resize / maximize transitions.
+max_split = res_win.splitter.sizes()
+max_ratio = max_split[0] / sum(max_split)
+assert 0.25 <= max_ratio <= 0.35, (max_split, max_ratio)
 res_win.close()
 assert configuration['results_maximized'] is True
 assert configuration['results_size'] == normal_res, (configuration['results_size'], normal_res)
@@ -299,6 +304,15 @@ result_module.show_results(copy.deepcopy(result), parent=browser)
 res_reopened = next(dialog for dialog in result_module._open_results if dialog.isVisible())
 app.processEvents()
 assert res_reopened.isMaximized()
+# Un-maximizing a dialog opened maximized restores its clamped on-screen normal size and proportions.
+res_reopened.showNormal()
+app.processEvents()
+assert not res_reopened.isMaximized()
+assert [res_reopened.width(), res_reopened.height()] == normal_res, ([res_reopened.width(), res_reopened.height()], normal_res)
+restored_split = res_reopened.splitter.sizes()
+restored_ratio = restored_split[0] / sum(restored_split)
+assert 0.25 <= restored_ratio <= 0.35, (restored_split, restored_ratio)
 res_reopened.close()
+assert configuration['results_maximized'] is False
 
 print('PASS: real Qt configuration, previews, preset updates, scope validation, source filtering, split details, tri-state checks, tagging counts/targets, Browser navigation, ignore list, and screen-fit/maximize behavior', flush=True)

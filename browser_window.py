@@ -3,9 +3,7 @@
 import aqt
 from aqt import mw
 from aqt.qt import QGuiApplication, Qt
-from .window_fit import fit_window, record_window_state
-
-DEFAULT_FRAME_MARGINS = (16, 48)
+from .window_fit import DEFAULT_FRAME_MARGINS, fit_window, record_window_state
 
 
 def browser_window(browser=None):
@@ -30,13 +28,20 @@ def _target_screen(parent, dialog):
     return QGuiApplication.primaryScreen()
 
 
-def _frame_margins(dialog):
-    frame, client = dialog.frameGeometry(), dialog.geometry()
-    extra_w = frame.width() - client.width()
-    extra_h = frame.height() - client.height()
-    if extra_w > 0 or extra_h > 0:
-        return (max(0, extra_w), max(0, extra_h))
+def _frame_margins(dialog, parent=None):
+    for widget in (dialog, parent):
+        if widget is None:
+            continue
+        frame, client = widget.frameGeometry(), widget.geometry()
+        extra_w = frame.width() - client.width()
+        extra_h = frame.height() - client.height()
+        if extra_w > 0 or extra_h > 0:
+            return (max(0, extra_w), max(0, extra_h))
     return DEFAULT_FRAME_MARGINS
+
+
+def _is_normal_window(dialog):
+    return not dialog.isMaximized() and not dialog.isMinimized() and not dialog.isFullScreen()
 
 
 def prepare_dialog(dialog, parent, desired_size, default_size, minimum_size,
@@ -64,7 +69,7 @@ def prepare_dialog(dialog, parent, desired_size, default_size, minimum_size,
         desired_size=desired_size,
         minimum_size=minimum_size,
         available_rect=available_rect,
-        frame_margins=_frame_margins(dialog),
+        frame_margins=_frame_margins(dialog, parent),
         parent_rect=parent_rect,
         default_size=default_size,
     )
@@ -75,27 +80,35 @@ def prepare_dialog(dialog, parent, desired_size, default_size, minimum_size,
     dialog._restore_maximized = bool(maximized)
     if dialog._restore_maximized:
         dialog.setWindowState(dialog.windowState() | Qt.WindowState.WindowMaximized)
-    return fit
+
+
+def show_dialog(dialog):
+    if getattr(dialog, '_restore_maximized', False):
+        dialog.showMaximized()
+    else:
+        dialog.show()
 
 
 def track_normal_size(dialog):
-    if not dialog.isMaximized() and not dialog.isMinimized() and not dialog.isFullScreen():
-        if dialog.width() > 0 and dialog.height() > 0:
-            dialog._normal_size = (dialog.width(), dialog.height())
+    if _is_normal_window(dialog) and dialog.width() > 0 and dialog.height() > 0:
+        dialog._normal_size = (dialog.width(), dialog.height())
 
 
 def save_dialog_state(data, dialog, size_key, maximized_key):
     is_maximized = dialog.isMaximized()
-    is_minimized = dialog.isMinimized()
-    if not is_maximized and not is_minimized and dialog.width() > 0 and dialog.height() > 0:
+    if _is_normal_window(dialog) and dialog.width() > 0 and dialog.height() > 0:
         normal_size = (dialog.width(), dialog.height())
     else:
-        normal_size = getattr(dialog, '_normal_size', None)
+        normal_rect = dialog.normalGeometry() if is_maximized else None
+        if (normal_rect is not None and normal_rect.width() > 0 and normal_rect.height() > 0
+                and (normal_rect.width(), normal_rect.height()) != (dialog.width(), dialog.height())):
+            normal_size = (normal_rect.width(), normal_rect.height())
+        else:
+            normal_size = getattr(dialog, '_normal_size', None)
     return record_window_state(
         data,
         size_key=size_key,
         maximized_key=maximized_key,
         normal_size=normal_size,
         is_maximized=is_maximized,
-        is_minimized=is_minimized,
     )
