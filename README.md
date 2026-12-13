@@ -112,10 +112,10 @@ spelling mismatches take priority over formatting differences.
 
 1. Check a group to select all its notes, or check individual notes in the note
    table. **Select visible groups** checks all currently displayed groups.
-2. Enter one or more space-separated tags with autocomplete from your collection's
-   existing tags, click **▾** to multi-select existing tags (or add a brand-new
-   tag), or leave the field empty to use **`duplicate`**. The dimmed placeholder
-   shows this default.
+2. Enter one or more space-separated tags with autocomplete from your collection
+   tags, click **▾** to multi-select collection tags (or add a brand-new tag),
+   or leave the field empty to use **`duplicate`**. The dimmed placeholder shows
+   this default.
 3. Choose a **Target**: all sources or a particular source.
 4. Enable any review categories you want to include, then click **Tag N notes**.
 

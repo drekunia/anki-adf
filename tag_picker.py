@@ -1,9 +1,9 @@
 """Reusable pure-Qt multi-tag picker with per-token autocomplete and checkable popover."""
-from aqt.qt import (QCompleter, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget,
+from aqt.qt import (QCompleter, QEvent, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget,
                     QListWidgetItem, QModelIndex, QPoint, QPushButton, QStringListModel,
                     QToolButton, QVBoxLayout, QWidget, Qt, pyqtSignal)
 from aqt.utils import qconnect
-from .tag_logic import (DEFAULT_TAG, parse_tags, replace_token_at_cursor,
+from .tag_logic import (DEFAULT_TAG, dedupe_tags, parse_tags, replace_token_at_cursor,
                         toggle_tag_in_text, token_at_cursor)
 
 
@@ -19,6 +19,8 @@ class _TagLineEdit(QLineEdit):
         self._completer.setFilterMode(Qt.MatchFlag.MatchContains)
         self._completer.setCompletionMode(QCompleter.CompletionMode.PopupCompletion)
         self._completer.setWidget(self)
+        # Installed after setWidget so it runs before QCompleter's own popup filter.
+        self._completer.popup().installEventFilter(self)
         qconnect(self._completer.activated, self._insert_completion)
         qconnect(self.textEdited, self._update_completions)
 
@@ -54,38 +56,49 @@ class _TagLineEdit(QLineEdit):
         self.setCursorPosition(new_cursor)
         self._completer.popup().hide()
 
-    def keyPressEvent(self, event):
+    def _handle_popup_key(self, event):
         key = event.key()
-        if self._popup_visible():
-            popup = self._completer.popup()
-            if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Tab):
-                index = popup.currentIndex()
-                completion = index.data() if index.isValid() else self._completer.currentCompletion()
-                if completion:
-                    self._insert_completion(completion)
-                    event.accept()
-                    return
-            elif key == Qt.Key.Key_Escape:
-                popup.hide()
+        popup = self._completer.popup()
+        if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Tab):
+            index = popup.currentIndex()
+            completion = index.data() if index.isValid() else self._completer.currentCompletion()
+            if completion:
+                self._insert_completion(completion)
                 event.accept()
+                return True
+        elif key == Qt.Key.Key_Escape:
+            popup.hide()
+            event.accept()
+            return True
+        elif key == Qt.Key.Key_Space:
+            popup.hide()
+            super().keyPressEvent(event)
+            return True
+        elif key in (Qt.Key.Key_Down, Qt.Key.Key_Up):
+            model = popup.model()
+            count = model.rowCount() if model is not None else 0
+            if count > 0:
+                row = popup.currentIndex().row()
+                if key == Qt.Key.Key_Down:
+                    next_row = 0 if row < 0 else min(row + 1, count - 1)
+                else:
+                    next_row = count - 1 if row <= 0 else row - 1
+                popup.setCurrentIndex(model.index(next_row, 0))
+                event.accept()
+                return True
+        return False
+
+    def eventFilter(self, obj, event):
+        if obj is self._completer.popup() and event.type() == QEvent.Type.KeyPress and self._popup_visible():
+            if self._handle_popup_key(event):
+                return True
+        return super().eventFilter(obj, event)
+
+    def keyPressEvent(self, event):
+        if self._popup_visible():
+            if self._handle_popup_key(event):
                 return
-            elif key == Qt.Key.Key_Space:
-                popup.hide()
-                super().keyPressEvent(event)
-                return
-            elif key in (Qt.Key.Key_Down, Qt.Key.Key_Up):
-                model = popup.model()
-                count = model.rowCount() if model is not None else 0
-                if count > 0:
-                    row = popup.currentIndex().row()
-                    if key == Qt.Key.Key_Down:
-                        next_row = 0 if row < 0 else min(row + 1, count - 1)
-                    else:
-                        next_row = count - 1 if row <= 0 else row - 1
-                    popup.setCurrentIndex(model.index(next_row, 0))
-                    event.accept()
-                    return
-        elif key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+        elif event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             event.accept()
             return
         super().keyPressEvent(event)
@@ -138,6 +151,12 @@ class _TagPopover(QFrame):
         self.show()
         self.filter_edit.setFocus()
 
+    def _add_checkable_item(self, label, tag, checked):
+        item = QListWidgetItem(label, self.list_widget)
+        item.setData(self.ROLE, tag)
+        item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+        item.setCheckState(Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked)
+
     def refresh(self):
         self._syncing = True
         self.list_widget.clear()
@@ -145,17 +164,9 @@ class _TagPopover(QFrame):
         entered = set() if parsed.is_default else {tag.casefold() for tag in parsed.effective_tags}
         new_tags = [] if parsed.is_default else list(parsed.new_tags)
         for tag in new_tags:
-            item = QListWidgetItem(f"{tag} (new)", self.list_widget)
-            item.setData(self.ROLE, tag)
-            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
-            item.setCheckState(Qt.CheckState.Checked)
+            self._add_checkable_item(f"{tag} (new)", tag, True)
         for tag in self._owner.collection_tags():
-            item = QListWidgetItem(tag, self.list_widget)
-            item.setData(self.ROLE, tag)
-            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
-            item.setCheckState(
-                Qt.CheckState.Checked if tag.casefold() in entered else Qt.CheckState.Unchecked
-            )
+            self._add_checkable_item(tag, tag, tag.casefold() in entered)
         self._syncing = False
         self._update_footer()
         self._apply_filter()
@@ -183,8 +194,7 @@ class _TagPopover(QFrame):
                 exact_present = True
         can_add = bool(query) and not any(ch.isspace() for ch in query) and not exact_present
         if can_add:
-            candidate = parse_tags(query, self._owner.collection_tags(), self._owner.default_tag)
-            can_add = candidate.is_valid
+            can_add = self._owner.parse_text(query).is_valid
         if can_add:
             self.add_button.setText(f'Add "{query}"')
             self.add_button.show()
@@ -197,9 +207,11 @@ class _TagPopover(QFrame):
         query = self.filter_edit.text().strip()
         if not query:
             return
-        self._owner.set_text(
-            toggle_tag_in_text(self._owner.text(), query, True, self._owner.collection_tags())
-        )
+        self._syncing = True
+        try:
+            self._owner.toggle_tag(query, True)
+        finally:
+            self._syncing = False
         self.filter_edit.clear()
         self.refresh()
 
@@ -208,13 +220,19 @@ class _TagPopover(QFrame):
             return
         tag = item.data(self.ROLE)
         checked = item.checkState() == Qt.CheckState.Checked
-        self._owner.set_text(
-            toggle_tag_in_text(self._owner.text(), tag, checked, self._owner.collection_tags())
-        )
+        self._syncing = True
+        try:
+            self._owner.toggle_tag(tag, checked)
+        finally:
+            self._syncing = False
         self._update_footer()
 
     def _clear_all(self):
-        self._owner.clear()
+        self._syncing = True
+        try:
+            self._owner.clear()
+        finally:
+            self._syncing = False
         self.refresh()
 
 
@@ -235,22 +253,19 @@ class TagPicker(QWidget):
         self.line_edit.setPlaceholderText(default_tag)
         self.browse_button = QToolButton(self)
         self.browse_button.setArrowType(Qt.ArrowType.DownArrow)
-        self.browse_button.setToolTip("Choose from existing collection tags")
+        self.browse_button.setToolTip("Choose from collection tags")
         layout.addWidget(self.line_edit, 1)
         layout.addWidget(self.browse_button)
         qconnect(self.line_edit.textChanged, self._emit_changed)
         qconnect(self.browse_button.clicked, self.open_popover)
 
     def _emit_changed(self, *_):
+        if self._popover is not None and self._popover.isVisible() and not self._popover._syncing:
+            self._popover.refresh()
         self.changed.emit()
 
     def set_collection_tags(self, tags):
-        seen, unique = set(), []
-        for tag in sorted((t for t in (tags or ()) if t), key=str.casefold):
-            folded = tag.casefold()
-            if folded not in seen:
-                seen.add(folded)
-                unique.append(tag)
+        unique = dedupe_tags(sorted((t for t in (tags or ()) if t), key=str.casefold))
         if unique == self._collection_tags:
             return
         self._collection_tags = unique
@@ -270,26 +285,20 @@ class TagPicker(QWidget):
     def clear(self):
         self.line_edit.clear()
 
+    def toggle_tag(self, tag, checked):
+        self.set_text(toggle_tag_in_text(self.text(), tag, checked, self._collection_tags))
+
     def placeholderText(self):
         return self.line_edit.placeholderText()
 
-    def setPlaceholderText(self, value):
-        self.line_edit.setPlaceholderText(value)
+    def parse_text(self, raw_text):
+        return parse_tags(raw_text, self._collection_tags, self.default_tag)
 
     def parsed(self):
-        return parse_tags(self.text(), self._collection_tags, self.default_tag)
+        return self.parse_text(self.text())
 
     def effective_tags(self):
         return self.parsed().effective_tags
-
-    def new_tags(self):
-        return self.parsed().new_tags
-
-    def invalid_tags(self):
-        return self.parsed().invalid_tags
-
-    def is_valid(self):
-        return self.parsed().is_valid
 
     def open_popover(self):
         if self._popover is None:

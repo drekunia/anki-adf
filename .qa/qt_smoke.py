@@ -128,31 +128,37 @@ assert results.tag.text() == ''
 assert results.tag.placeholderText() == 'duplicate'
 assert results.effective_tags() == ['duplicate']
 assert results.tag.collection_tags() == ['dup::kanji', 'duplicate', 'my_tag_old', 'Review::JP']
-# Per-token autocomplete: MatchContains, excludes already-entered tags, appends trailing space.
+# Per-token autocomplete via real Qt event pipeline on the completer popup (Return, Tab, Space, Escape).
 results.tag.line_edit.setText('dup::kanji rev')
 results.tag.line_edit.setCursorPosition(len('dup::kanji rev'))
 results.tag.line_edit.textEdited.emit(results.tag.line_edit.text())
-assert results.tag.line_edit._completer.popup().isVisible()
+popup = results.tag.line_edit._completer.popup()
+assert popup.isVisible()
 assert results.tag.line_edit._completer.completionCount() == 1
 assert results.tag.line_edit._completer.currentCompletion() == 'Review::JP'
-results.tag.line_edit._insert_completion('Review::JP')
+QtWidgets.QApplication.sendEvent(popup, QtGui.QKeyEvent(QtCore.QEvent.Type.KeyPress, QtCore.Qt.Key.Key_Return, QtCore.Qt.KeyboardModifier.NoModifier))
 assert results.tag.text() == 'dup::kanji Review::JP '
 assert results.effective_tags() == ['dup::kanji', 'Review::JP']
+# Tab also accepts completion through the popup event filter.
+results.tag.line_edit.setText('kanj')
+results.tag.line_edit.setCursorPosition(4)
+results.tag.line_edit.textEdited.emit('kanj')
+assert popup.isVisible()
+QtWidgets.QApplication.sendEvent(popup, QtGui.QKeyEvent(QtCore.QEvent.Type.KeyPress, QtCore.Qt.Key.Key_Tab, QtCore.Qt.KeyboardModifier.NoModifier))
+assert results.tag.text() == 'dup::kanji '
 # Typing a brand-new tag that is a prefix of an existing tag and pressing Space never overwrites it.
 results.tag.line_edit.setText('my_tag')
 results.tag.line_edit.setCursorPosition(len('my_tag'))
 results.tag.line_edit.textEdited.emit('my_tag')
-assert results.tag.line_edit._completer.popup().isVisible()
-space_event = QtGui.QKeyEvent(QtCore.QEvent.Type.KeyPress, QtCore.Qt.Key.Key_Space, QtCore.Qt.KeyboardModifier.NoModifier, ' ')
-results.tag.line_edit.keyPressEvent(space_event)
-assert not results.tag.line_edit._completer.popup().isVisible()
+assert popup.isVisible()
+QtWidgets.QApplication.sendEvent(popup, QtGui.QKeyEvent(QtCore.QEvent.Type.KeyPress, QtCore.Qt.Key.Key_Space, QtCore.Qt.KeyboardModifier.NoModifier, ' '))
+assert not popup.isVisible()
 assert results.tag.text() == 'my_tag '
 assert results.effective_tags() == ['my_tag']
 # Pressing Enter when popup is closed does not close dialog or trigger tagging.
-enter_event = QtGui.QKeyEvent(QtCore.QEvent.Type.KeyPress, QtCore.Qt.Key.Key_Return, QtCore.Qt.KeyboardModifier.NoModifier)
-results.tag.line_edit.keyPressEvent(enter_event)
+QtWidgets.QApplication.sendEvent(results.tag.line_edit, QtGui.QKeyEvent(QtCore.QEvent.Type.KeyPress, QtCore.Qt.Key.Key_Return, QtCore.Qt.KeyboardModifier.NoModifier))
 assert results.isVisible()
-# Checkable popover: surfaces typed New Tags at top, syncs live, supports inline Add and Clear.
+# Checkable popover: surfaces typed New Tags at top, syncs live both ways, supports inline Add and Clear.
 results.tag.open_popover()
 popover = results.tag._popover
 assert popover.isVisible()
@@ -161,6 +167,10 @@ assert popover.list_widget.item(0).checkState() == QtCore.Qt.CheckState.Checked
 review_item = next(popover.list_widget.item(i) for i in range(popover.list_widget.count()) if popover.list_widget.item(i).data(popover.ROLE) == 'Review::JP')
 review_item.setCheckState(QtCore.Qt.CheckState.Checked)
 assert results.effective_tags() == ['my_tag', 'Review::JP']
+# Programmatic line-edit update refreshes open popover live.
+results.tag.set_text('my_tag dup::kanji')
+kanji_item = next(popover.list_widget.item(i) for i in range(popover.list_widget.count()) if popover.list_widget.item(i).data(popover.ROLE) == 'dup::kanji')
+assert kanji_item.checkState() == QtCore.Qt.CheckState.Checked
 popover.filter_edit.setText('brand_new_popover')
 assert popover.add_button.isVisible()
 popover.add_button.click()
@@ -169,13 +179,15 @@ popover.clear_button.click()
 assert results.tag.text() == ''
 assert results.effective_tags() == ['duplicate']
 popover.hide()
-# Mid-typing malformed hierarchy disables Tag button, shows inline hint, and suspends tag-state filter.
+# Mid-typing malformed hierarchy holds prior tag-state filter steady (no flicker), disables Tag button, and shows inline hint.
 results.set_checks(True)
 results.tags.setCurrentIndex(1)  # Only already-tagged notes
+results.tag.set_text('jp:')
+assert results.items[0].isHidden()
 results.tag.set_text('jp::')
 assert not results.tag_button.isEnabled()
 assert 'Invalid tag: "jp::"' in results.checked_label.text()
-assert not results.items[0].isHidden()
+assert results.items[0].isHidden()
 results.tag.clear()
 results.tags.setCurrentIndex(0)
 assert results.tag_button.isEnabled()
@@ -279,6 +291,11 @@ assert not results.groups
 assert configuration['profiles']['QA']['ignored_pairs']
 assert not messages, messages
 results.close()
+assert results not in result_module._open_results
+col.notes[2].tags.append('after_close_tag')
+for hook in aqt.gui_hooks.operation_did_execute:
+    hook(types.SimpleNamespace(tag=True, note=False, card=False, deck=False, notetype=False, note_text=False, config=False), None)
+assert 'after_close_tag' not in results.tag.collection_tags()
 checker.close()
 opened = []
 addon.CheckerDialog = lambda owner, initial_config=None: types.SimpleNamespace(exec=lambda: (opened.append(owner), 0)[1])

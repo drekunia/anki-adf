@@ -1,8 +1,8 @@
 """Unit tests for pure multi-tag parsing, filtering, merging, and editing logic."""
 import unittest
-from tag_logic import (merge_note_tags, note_matches_tag_state, parse_tags,
-                       partition_tag_status, replace_token_at_cursor,
-                       toggle_tag_in_text, token_at_cursor)
+from tag_logic import (TagStateFilter, canonicalize_tags, merge_note_tags,
+                       note_matches_tag_state, parse_tags, partition_tag_status,
+                       replace_token_at_cursor, toggle_tag_in_text, token_at_cursor)
 
 
 class ParseTagsTests(unittest.TestCase):
@@ -39,6 +39,11 @@ class ParseTagsTests(unittest.TestCase):
         self.assertFalse(parsed.is_valid)
         self.assertEqual(parsed.new_tags, ["valid:single", "jp::review::kanji"])
 
+    def test_canonicalize_tags_rechecks_against_live_collection_tags(self):
+        effective, new_tags = canonicalize_tags(["review::jp", "brand_new"], ["Review::JP"])
+        self.assertEqual(effective, ["Review::JP", "brand_new"])
+        self.assertEqual(new_tags, ["brand_new"])
+
 
 class TagStatusTests(unittest.TestCase):
     def test_multi_tag_partition_treats_partial_as_missing_tags(self):
@@ -52,15 +57,17 @@ class TagStatusTests(unittest.TestCase):
         self.assertEqual(already, {1})
         self.assertEqual(missing, {2, 3})
 
-    def test_note_matches_tag_state_for_tagged_untagged_and_any(self):
+    def test_note_matches_tag_state_for_already_tagged_missing_tags_and_any(self):
         effective = ["duplicate", "review::jp"]
-        self.assertTrue(note_matches_tag_state(["Duplicate", "review::JP"], effective, "tagged"))
-        self.assertFalse(note_matches_tag_state(["Duplicate", "review::JP"], effective, "untagged"))
-        self.assertFalse(note_matches_tag_state(["duplicate"], effective, "tagged"))
-        self.assertTrue(note_matches_tag_state(["duplicate"], effective, "untagged"))
-        self.assertFalse(note_matches_tag_state([], effective, "tagged"))
-        self.assertTrue(note_matches_tag_state([], effective, "untagged"))
-        self.assertTrue(note_matches_tag_state([], effective, None))
+        self.assertTrue(note_matches_tag_state(["Duplicate", "review::JP"], effective, TagStateFilter.ALREADY_TAGGED))
+        self.assertFalse(note_matches_tag_state(["Duplicate", "review::JP"], effective, TagStateFilter.MISSING_TAGS))
+        self.assertFalse(note_matches_tag_state(["duplicate"], effective, TagStateFilter.ALREADY_TAGGED))
+        self.assertTrue(note_matches_tag_state(["duplicate"], effective, TagStateFilter.MISSING_TAGS))
+        self.assertFalse(note_matches_tag_state([], effective, TagStateFilter.ALREADY_TAGGED))
+        self.assertTrue(note_matches_tag_state([], effective, TagStateFilter.MISSING_TAGS))
+        self.assertTrue(note_matches_tag_state([], effective, TagStateFilter.ANY))
+        with self.assertRaises(ValueError):
+            note_matches_tag_state([], effective, "unknown")
 
     def test_merge_note_tags_preserves_existing_casing_and_avoids_duplicates(self):
         merged = merge_note_tags(["Duplicate", "known"], ["duplicate", "review::jp", "Review::JP"])
