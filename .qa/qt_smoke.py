@@ -1,7 +1,12 @@
 import os, sys, types, copy, importlib.util
 from pathlib import Path
 os.environ['QT_QPA_PLATFORM'] = 'offscreen'
-qt_dll = os.add_dll_directory(r'C:\Program Files\Anki\app_packages\PyQt6\Qt6\bin')
+anki_dir = next((Path(p) for p in (
+    os.environ.get('ANKI_DIR'),
+    r'C:\Program Files\Anki',
+    Path(os.environ.get('LOCALAPPDATA', '')) / 'Programs' / 'Anki',
+) if p and (Path(p) / 'app_packages' / 'PyQt6' / 'Qt6' / 'bin').is_dir()), Path(r'C:\Program Files\Anki'))
+qt_dll = os.add_dll_directory(str(anki_dir / 'app_packages' / 'PyQt6' / 'Qt6' / 'bin'))
 from PyQt6 import QtWidgets, QtGui, QtCore
 app = QtWidgets.QApplication([])
 QtGui.QFontDatabase.addApplicationFont(r'C:\Windows\Fonts\segoeui.ttf')
@@ -203,6 +208,7 @@ opened = []
 addon.CheckerDialog = lambda owner, initial_config=None: types.SimpleNamespace(exec=lambda: (opened.append(owner), 0)[1])
 addon.open_duplicate_checker()
 assert opened == [browser]
+addon.CheckerDialog = real_checker
 changes = types.SimpleNamespace(note=True, card=True, deck=False, notetype=False)
 addon._expected_add_change = True
 previous_generation = addon._live_index.generation
@@ -210,4 +216,89 @@ addon._invalidate_live(changes, None)
 assert addon._live_index.generation == previous_generation
 addon._invalidate_live(changes, None)
 assert addon._live_index.generation == previous_generation + 1
-print('PASS: real Qt configuration, previews, preset updates, scope validation, source filtering, split details, tri-state checks, tagging counts/targets, Browser navigation, and ignore list', flush=True)
+
+# Window controls, frameless body scroll area, screen clamping, proportional split, and maximize persistence.
+checker_fit = addon.CheckerDialog(browser)
+assert bool(checker_fit.windowFlags() & QtCore.Qt.WindowType.WindowMaximizeButtonHint)
+assert not bool(checker_fit.windowFlags() & QtCore.Qt.WindowType.WindowMinimizeButtonHint)
+assert checker_fit.body_scroll.frameShape() == QtWidgets.QFrame.Shape.NoFrame
+assert not checker_fit.body_scroll.widget().findChildren(QtWidgets.QScrollArea), 'No nested QScrollArea inside CheckerDialog body'
+assert not checker_fit.body_scroll.isAncestorOf(checker_fit.find), 'Find button must stay pinned outside scroll area'
+checker_fit.close()
+
+results_fit = ResultsDialog(copy.deepcopy(result), browser)
+assert bool(results_fit.windowFlags() & QtCore.Qt.WindowType.WindowMaximizeButtonHint)
+assert bool(results_fit.windowFlags() & QtCore.Qt.WindowType.WindowMinimizeButtonHint)
+results_fit.close()
+
+# Small-screen clamping: dialogs and minimum sizes stay within available screen minus frame margins.
+fake_small_screen = types.SimpleNamespace(availableGeometry=lambda: QtCore.QRect(0, 0, 760, 520))
+small_browser = QtWidgets.QMainWindow()
+small_browser.editor = None
+small_browser.selected_notes = lambda: [1, 3]
+small_browser.search_for = lambda q: None
+small_browser.windowHandle = lambda: None
+small_browser.screen = lambda: fake_small_screen
+
+configuration['main_size'] = [1400, 1000]
+configuration['main_maximized'] = False
+small_checker = addon.CheckerDialog(small_browser)
+assert small_checker.width() <= 760 - 16 and small_checker.height() <= 520 - 48, (small_checker.width(), small_checker.height())
+assert small_checker.minimumWidth() <= 760 - 16 and small_checker.minimumHeight() <= 520 - 48
+assert small_checker.x() >= 0 and small_checker.y() >= 0
+small_checker.close()
+
+configuration['results_size'] = [1600, 1100]
+configuration['results_maximized'] = False
+configuration['results_split'] = [300, 700]
+small_results = ResultsDialog(copy.deepcopy(result), small_browser)
+small_results.show()
+app.processEvents()
+assert small_results.width() <= 760 - 16 and small_results.height() <= 520 - 48, (small_results.width(), small_results.height())
+assert small_results.minimumWidth() <= 760 - 16 and small_results.minimumHeight() <= 520 - 48
+assert small_results.x() >= 0 and small_results.y() >= 0
+split = small_results.splitter.sizes()
+ratio = split[0] / sum(split)
+assert 0.25 <= ratio <= 0.35, (split, ratio)
+small_results.close()
+small_browser.close()
+
+# Maximized state round-trip preserves normal size instead of overwriting with maximized dimensions.
+configuration['main_size'] = [780, 620]
+configuration['main_maximized'] = False
+max_checker = addon.CheckerDialog(browser)
+max_checker.show()
+app.processEvents()
+normal_main = [max_checker.width(), max_checker.height()]
+max_checker.showMaximized()
+app.processEvents()
+assert max_checker.isMaximized()
+max_checker.close()
+assert configuration['main_maximized'] is True
+assert configuration['main_size'] == normal_main, (configuration['main_size'], normal_main)
+reopened_checker = addon.CheckerDialog(browser)
+assert bool(reopened_checker.windowState() & QtCore.Qt.WindowState.WindowMaximized)
+reopened_checker.showNormal()
+app.processEvents()
+reopened_checker.close()
+assert configuration['main_maximized'] is False
+
+configuration['results_size'] = [920, 620]
+configuration['results_maximized'] = False
+result_module.show_results(copy.deepcopy(result), parent=browser)
+res_win = next(dialog for dialog in result_module._open_results if dialog.isVisible())
+app.processEvents()
+normal_res = [res_win.width(), res_win.height()]
+res_win.showMaximized()
+app.processEvents()
+assert res_win.isMaximized()
+res_win.close()
+assert configuration['results_maximized'] is True
+assert configuration['results_size'] == normal_res, (configuration['results_size'], normal_res)
+result_module.show_results(copy.deepcopy(result), parent=browser)
+res_reopened = next(dialog for dialog in result_module._open_results if dialog.isVisible())
+app.processEvents()
+assert res_reopened.isMaximized()
+res_reopened.close()
+
+print('PASS: real Qt configuration, previews, preset updates, scope validation, source filtering, split details, tri-state checks, tagging counts/targets, Browser navigation, ignore list, and screen-fit/maximize behavior', flush=True)
