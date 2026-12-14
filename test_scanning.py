@@ -233,5 +233,31 @@ class NewBehaviorTests(unittest.TestCase):
         pairs = {(m['left_note_id'], m['right_note_id']) for m in result['matches']}
         self.assertEqual(pairs, {(3, 5), (4, 5)})
 
+    def test_scan_accepts_explicit_ignored_without_leaking_into_result_config(self):
+        value = config()
+        value['ignored_pairs'] = [[1, 3]]
+        result = service.scan_collection(Collection(), value, ignored=[(4, 1)])
+        pairs = {(m['left_note_id'], m['right_note_id']) for m in result['matches']}
+        self.assertNotIn((1, 3), pairs)
+        self.assertNotIn((1, 4), pairs)
+        self.assertIn((2, 3), pairs)
+        self.assertNotIn('ignored_pairs', result['config'])
+
+    def test_live_index_respects_explicit_ignored_without_rebuilding_snapshot(self):
+        col = Collection()
+        value, index = config('against'), live_service.LiveIndex()
+        index.scan(col, value, 1, ignored=[(1, 3)])
+        original = col.get_note
+        reads = []
+        col.get_note = lambda nid: (reads.append(nid), original(nid))[1]
+        col.notes[5] = Note(5, {'Expression': 'same', 'ExpressionReading': 'a'}, 'Kiku', 1)
+        result = index.scan(col, value, 5, ignored=[(3, 5)])
+        pairs = {(m['left_note_id'], m['right_note_id']) for m in result['matches']}
+        self.assertEqual(pairs, {(4, 5)})
+        self.assertNotIn('ignored_pairs', result['config'])
+        # Changing ignored pairs must not rebuild the full collection snapshot (note 2 is untouched).
+        self.assertNotIn(2, reads)
+
+
 
 if __name__ == '__main__': unittest.main()

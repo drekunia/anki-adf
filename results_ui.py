@@ -1,4 +1,5 @@
 """Grouped results, side-by-side note inspection, and explicit bulk actions."""
+import copy
 import html
 import re
 from datetime import datetime
@@ -6,12 +7,13 @@ import aqt
 from aqt import gui_hooks, mw
 from aqt.operations import CollectionOp, QueryOp
 from aqt.qt import (QCheckBox, QComboBox, QDialog, QFileDialog, QGroupBox, QHBoxLayout,
-                    QLabel, QLineEdit, QPushButton, QSpinBox, QSplitter, QTextBrowser,
+                    QLabel, QLineEdit, QMenu, QPushButton, QSpinBox, QSplitter, QTextBrowser,
                     QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget, Qt)
 from aqt.utils import askUser, qconnect, showInfo, showWarning, tooltip
 from .duplicate_core import group_matches, normalize, save_report, tag_targets
 from .browser_window import browser_window
-from .preferences import settings, save_settings, ignore_pairs
+from .ignore_state import extract_checked_pairs, partition_restored_pairs
+from .preferences import ignore_state, settings, save_settings
 
 STATUS = {'match': 'Exact text match', 'normalized-match': 'Normalized match',
           'reading-mismatch': 'Reading mismatch', 'spelling-mismatch': 'Spelling mismatch',
@@ -47,7 +49,10 @@ class ResultsDialog(QDialog):
     def __init__(self, result, parent=None):
         super().__init__(browser_window(parent))
         self.setWindowModality(Qt.WindowModality.NonModal)
-        self.result, self.groups = result, group_matches(result['matches'])
+        self.result = result
+        self.raw_matches = list(result['matches'])
+        self.base_statistics = self._extract_base_statistics(result)
+        self.groups = []
         self.checked, self.items, self.current_group = {}, [], None
         self.updating = False
         self.setWindowTitle('Advanced Duplicate Finder — Results')
@@ -144,10 +149,17 @@ class ResultsDialog(QDialog):
         layout.addWidget(self.splitter, 1)
         line = QHBoxLayout()
         check, clear = QPushButton('Select visible groups', self), QPushButton('Clear selection', self)
-        ignore = QPushButton('Ignore selected overlaps…', self)
+        self.ignore_button = QPushButton('Ignore selected overlaps', self)
+        ignore_menu = QMenu(self.ignore_button)
+        self.ignore_session_action = ignore_menu.addAction('Ignore for this session')
+        self.ignore_permanent_action = ignore_menu.addAction('Ignore permanently…')
+        ignore_menu.addSeparator()
+        self.undo_session_action = ignore_menu.addAction('Undo last session ignore')
+        self.clear_session_action = ignore_menu.addAction('Clear session ignores (0)')
+        self.ignore_button.setMenu(ignore_menu)
         line.addWidget(check)
         line.addWidget(clear)
-        line.addWidget(ignore)
+        line.addWidget(self.ignore_button)
         line.addStretch()
         layout.addLayout(line)
         bulk = QGroupBox('Bulk actions — apply to checked notes in visible groups', self)
@@ -210,13 +222,43 @@ class ResultsDialog(QDialog):
         qconnect(self.sorting.currentIndexChanged, self.apply_sort)
         qconnect(check.clicked, lambda: self.set_checks(True))
         qconnect(clear.clicked, lambda: self.set_checks(False))
-        qconnect(ignore.clicked, self.ignore_selected)
+        qconnect(self.ignore_session_action.triggered, self.ignore_selected_for_session)
+        qconnect(self.ignore_permanent_action.triggered, self.ignore_selected_permanently)
+        qconnect(self.undo_session_action.triggered, self.undo_last_session_ignore)
+        qconnect(self.clear_session_action.triggered, self.clear_session_ignores)
         qconnect(export.clicked, self.export)
         qconnect(search_again.clicked, self.search_again)
         qconnect(self.tag_button.clicked, self.tag_notes)
         qconnect(close.clicked, self.close)
-        qconnect(self.finished, self.save_geometry)
+        qconnect(self.finished, self.on_finished)
+        ignore_state.subscribe(self._on_ignore_state_changed)
+        self._apply_ignore_state()
         self.populate()
+
+    def _extract_base_statistics(self, result):
+        stats = result.get('statistics')
+        if stats:
+            return copy.deepcopy(stats)
+        return [{'notes': stat['notes']} for stat in result.get('overlap', [])]
+
+    def _apply_ignore_state(self):
+        active_matches, overlap = ignore_state.apply_to_snapshot(
+            self.raw_matches, self.result.get('metadata', {}), self.base_statistics
+        )
+        self.result['matches'] = active_matches
+        if self.base_statistics:
+            self.result['overlap'] = overlap
+        self.groups = group_matches(active_matches)
+
+    def _on_ignore_state_changed(self):
+        self._apply_ignore_state()
+        self.populate()
+
+    def _update_ignore_controls(self):
+        session_count = ignore_state.session_count()
+        self.undo_session_action.setEnabled(ignore_state.can_undo_session())
+        self.clear_session_action.setText(f'Clear session ignores ({session_count:,})')
+        self.clear_session_action.setEnabled(session_count > 0)
 
     def populate(self):
         self.updating = True
@@ -240,7 +282,17 @@ class ResultsDialog(QDialog):
         self.apply_sort()
         affected = {nid for group in self.groups for nid in group['notes']}
         review = sum(bool(group['statuses'] & REVIEW) for group in self.groups)
-        self.summary.setText(f"{len(self.groups):,} groups · {len(affected):,} affected notes · {review:,} need review · {self.result['note_count']:,} notes scanned")
+        session_count = ignore_state.session_count()
+        summary = f"{len(self.groups):,} groups · {len(affected):,} affected notes · {review:,} need review · {self.result['note_count']:,} notes scanned"
+        if session_count:
+            summary += f" · {session_count:,} session-ignored"
+        self.summary.setText(summary)
+        statuses = {match['status'] for match in self.result['matches']}
+        for status, box in self.review_options.items():
+            box.setEnabled(status in statuses)
+            if status not in statuses and box.isChecked():
+                box.setChecked(False)
+        self._update_ignore_controls()
         overlap = self.result.get('overlap', [])
         self.stats.setText('Source overlap: ' + ' · '.join(f"{i+1}: {stat['matched']:,}/{stat['notes']:,} notes ({stat['percent']:.1f}%)" for i, stat in enumerate(overlap)) if overlap else '')
         if self.result.get('config', {}).get('warning_preset'):
@@ -264,7 +316,10 @@ class ResultsDialog(QDialog):
         if not self.isVisible():
             return
         self.updating = True
-        self.result, self.groups = result, group_matches(result['matches'])
+        self.result = result
+        self.raw_matches = list(result['matches'])
+        self.base_statistics = self._extract_base_statistics(result)
+        self._apply_ignore_state()
         self.search.clear()
         for combo in (self.status, self.types, self.tags):
             combo.setCurrentIndex(0)
@@ -274,10 +329,8 @@ class ResultsDialog(QDialog):
         for i, source in enumerate(result.get('config', {}).get('sources', [])):
             label = f"Source {chr(65 + i)}" if result.get('config', {}).get('mode') == 'cross' else f"Field {i + 1}"
             self.side.addItem(f"{label}: {source.get('model') or 'Any type'} → {source['field']}", i)
-        statuses = {match['status'] for match in result['matches']}
-        for status, box in self.review_options.items():
+        for box in self.review_options.values():
             box.setChecked(False)
-            box.setEnabled(status in statuses)
         self.export_status.hide()
         self.populate()
         self.raise_()
@@ -442,21 +495,59 @@ class ResultsDialog(QDialog):
         if browser.editor is not None: browser.editor.call_after_note_saved(show_notes)
         else: show_notes()
 
-    def ignore_selected(self):
-        pairs = {tuple(sorted((m['left_note_id'], m['right_note_id']))) for group, checked in self.checked_groups()
-                 for m in group['matches'] if m['left_note_id'] in checked and m['right_note_id'] in checked}
+    def ignore_selected_for_session(self):
+        pairs = extract_checked_pairs(self.checked_groups())
+        if not pairs:
+            showInfo('Check both notes of an overlap, or check an entire group, to ignore it.')
+            return
+        added = ignore_state.ignore_session(pairs)
+        if added:
+            noun = 'overlap' if len(added) == 1 else 'overlaps'
+            tooltip(f'Ignored {len(added):,} {noun} for this session.', parent=self)
+
+    def ignore_selected_permanently(self):
+        pairs = extract_checked_pairs(self.checked_groups())
         if not pairs:
             showInfo('Check both notes of an overlap, or check an entire group, to mark it intentional.')
             return
-        if not askUser(f'Ignore {len(pairs):,} note-pair overlaps in future scans?\nThis applies to all field values shared by each pair. Notes and tags are unchanged.', parent=self): return
-        ignore_pairs(pairs)
-        self.result['matches'] = [m for m in self.result['matches'] if tuple(sorted((m['left_note_id'], m['right_note_id']))) not in pairs]
-        self.groups = group_matches(self.result['matches'])
-        affected = {nid for group in self.groups for nid in group['notes']}
-        for i, stat in enumerate(self.result.get('overlap', [])):
-            stat['matched'] = sum(i in self.result['metadata'][nid]['sources'] for nid in affected)
-            stat['percent'] = 100 * stat['matched'] / stat['notes'] if stat['notes'] else 0
-        self.populate()
+        if not askUser(
+            f'Permanently ignore {len(pairs):,} note-pair overlaps in future scans?\n'
+            'This applies to all field values shared by each pair. Notes and tags are unchanged.',
+            parent=self,
+        ):
+            return
+        ignore_state.ignore_permanent(pairs)
+
+    def undo_last_session_ignore(self):
+        restored = ignore_state.undo_last_session()
+        if not restored:
+            return
+        in_snapshot, excluded_before = partition_restored_pairs(restored, self.raw_matches)
+        if excluded_before:
+            noun = 'overlap' if len(restored) == 1 else 'overlaps'
+            tooltip(
+                f'Undid {len(restored):,} session-ignored {noun}. '
+                'Rerun the scan to show overlaps excluded before this scan.',
+                parent=self,
+            )
+        else:
+            noun = 'overlap' if len(in_snapshot) == 1 else 'overlaps'
+            tooltip(f'Restored {len(in_snapshot):,} session-ignored {noun}.', parent=self)
+
+    def clear_session_ignores(self):
+        cleared = ignore_state.clear_session()
+        if not cleared:
+            return
+        _, excluded_before = partition_restored_pairs(cleared, self.raw_matches)
+        noun = 'ignore' if len(cleared) == 1 else 'ignores'
+        if excluded_before:
+            tooltip(
+                f'Cleared {len(cleared):,} session {noun}. '
+                'Rerun the scan to show overlaps excluded before this scan.',
+                parent=self,
+            )
+        else:
+            tooltip(f'Cleared {len(cleared):,} session {noun}.', parent=self)
 
     def export(self):
         path, _ = QFileDialog.getSaveFileName(self, 'Export comparisons', 'anki_duplicates.csv', 'CSV files (*.csv)')
@@ -485,6 +576,10 @@ class ResultsDialog(QDialog):
                 lambda exc: showWarning(f'Could not apply tags:\n{exc}')).run_in_background()
         QueryOp(parent=self, op=lambda col: {nid: list(col.get_note(nid).tags) for nid in ids}, success=confirm).failure(
             lambda exc: showWarning(f'Could not read current note tags:\n{exc}')).run_in_background()
+
+    def on_finished(self, *_):
+        ignore_state.unsubscribe(self._on_ignore_state_changed)
+        self.save_geometry()
 
     def save_geometry(self, *_):
         data = settings()

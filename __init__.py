@@ -12,7 +12,7 @@ from .browser_window import browser_window
 from .duplicate_core import ScanCancelled
 from .scan_service import scan_collection
 from .results_ui import show_results
-from .preferences import settings, save_settings, recent_scans, save_recent_scan, ignored_pairs, clear_ignored
+from .preferences import ignore_state, settings, save_settings, recent_scans, save_recent_scan
 from .config_model import canonical_config
 from .live_index import LiveIndex
 
@@ -217,10 +217,15 @@ class CheckerDialog(QDialog):
             qconnect(box.toggled, self.changed)
         ignore_line = QHBoxLayout()
         self.ignore_label = QLabel(self)
-        reset_ignore = QPushButton('Reset ignored overlaps…', self)
-        qconnect(reset_ignore.clicked, self.reset_ignored)
+        self.reset_ignore_button = QPushButton('Reset ignored overlaps', self)
+        reset_menu = QMenu(self.reset_ignore_button)
+        self.clear_session_action = reset_menu.addAction('Clear session ignores (0)')
+        self.clear_permanent_action = reset_menu.addAction('Clear permanent ignores (0)…')
+        self.reset_ignore_button.setMenu(reset_menu)
+        qconnect(self.clear_session_action.triggered, self.reset_session_ignored)
+        qconnect(self.clear_permanent_action.triggered, self.reset_permanent_ignored)
         ignore_line.addWidget(self.ignore_label, 1)
-        ignore_line.addWidget(reset_ignore)
+        ignore_line.addWidget(self.reset_ignore_button)
         filter_layout.addLayout(ignore_line)
         layout.addWidget(filtering)
         mining_line = QHBoxLayout()
@@ -320,7 +325,14 @@ class CheckerDialog(QDialog):
         self.preview_timer.stop()
         operation, count = self.operation.currentData(), len(self.selected_ids())
         self.scope_decks.setVisible(operation == 'decks')
-        self.ignore_label.setText(f'{len(ignored_pairs()):,} intentional note-pair overlaps ignored in this profile')
+        permanent_count = ignore_state.permanent_count()
+        session_count = ignore_state.session_count()
+        self.ignore_label.setText(f'{permanent_count:,} permanent · {session_count:,} session-only note-pair overlaps ignored')
+        self.clear_session_action.setText(f'Clear session ignores ({session_count:,})')
+        self.clear_session_action.setEnabled(session_count > 0)
+        self.clear_permanent_action.setText(f'Clear permanent ignores ({permanent_count:,})…')
+        self.clear_permanent_action.setEnabled(permanent_count > 0)
+        self.reset_ignore_button.setEnabled(permanent_count > 0 or session_count > 0)
         self.scope_hint.setText('Every source filters within this scope. Decks include subdecks.' if operation in ('collection', 'decks') else
             f'{count:,} selected notes. ' + ('Compare within this selection.' if operation == 'within' else
             'Only pairs involving a selected note are returned. Scope and source filters apply to both sides.'))
@@ -477,9 +489,16 @@ class CheckerDialog(QDialog):
             set_data(self.preset, None)
             self.restore(config)
 
-    def reset_ignored(self):
-        if ignored_pairs() and askUser('Clear all ignored note-pair overlaps for this profile?', parent=self):
-            clear_ignored()
+    def reset_session_ignored(self):
+        cleared = ignore_state.clear_session()
+        if cleared:
+            self.changed()
+            noun = 'ignore' if len(cleared) == 1 else 'ignores'
+            tooltip(f'Cleared {len(cleared):,} session {noun}.', parent=self)
+
+    def reset_permanent_ignored(self):
+        if ignore_state.permanent_count() and askUser('Clear all permanently ignored note-pair overlaps for this profile?', parent=self):
+            ignore_state.clear_permanent()
             self.changed()
 
     def finished_dialog(self, *_):
@@ -495,8 +514,8 @@ class CheckerDialog(QDialog):
 
 
 def run_scan(config, selected_ids, parent, on_result=None):
-    config = copy.deepcopy(config)
-    config['ignored_pairs'] = ignored_pairs()
+    config = {k: copy.deepcopy(v) for k, v in config.items() if k != 'ignored_pairs'}
+    effective_ignored = ignore_state.effective_pairs()
     cancel, progress_text = Event(), ['Finding participating notes…']
     progress = QProgressDialog(progress_text[0], 'Cancel', 0, 0, parent)
     progress.setWindowTitle('Finding duplicates')
@@ -530,7 +549,7 @@ def run_scan(config, selected_ids, parent, on_result=None):
         if not isinstance(exc, ScanCancelled):
             showWarning(f'Duplicate scan failed:\n{exc}')
     QueryOp(parent=parent, op=lambda col: scan_collection(col, config, selected_ids, cancel,
-            lambda text: progress_text.__setitem__(0, text)), success=success).failure(failure).run_in_background()
+            lambda text: progress_text.__setitem__(0, text), ignored=effective_ignored), success=success).failure(failure).run_in_background()
 
 
 def open_duplicate_checker(browser=None, initial_config=None, on_result=None):
@@ -570,15 +589,15 @@ def _mining_note_added(note):
     if config.get('operation') == 'decks':
         config['deck_filter'] = config.get('decks', [])
     config['operation'] = 'against'
-    config['ignored_pairs'] = ignored_pairs()
     config['warning_preset'] = data.get('mining_preset') or 'Last comparison'
+    effective_ignored = ignore_state.effective_pairs()
     _expected_add_change = True
     nid = int(note.id)
     def success(result):
         if result['matches']:
             tooltip(f"Possible duplicates found — {config['warning_preset']}.", period=5000)
             show_results(result)
-    QueryOp(parent=mw, op=lambda col: _live_index.scan(col, config, nid), success=success).failure(
+    QueryOp(parent=mw, op=lambda col: _live_index.scan(col, config, nid, ignored=effective_ignored), success=success).failure(
         lambda exc: showWarning(f'Mining duplicate check failed:\n{exc}')).run_in_background()
 
 
@@ -601,5 +620,6 @@ gui_hooks.browser_menus_did_init.append(_setup_browser_menu)
 gui_hooks.add_cards_did_add_note.append(_mining_note_added)
 gui_hooks.operation_did_execute.append(_invalidate_live)
 gui_hooks.profile_will_close.append(_live_index.invalidate)
+gui_hooks.profile_will_close.append(ignore_state.reset_profile_session)
 if hasattr(gui_hooks, 'sync_did_finish'):
     gui_hooks.sync_did_finish.append(lambda *_: _live_index.invalidate())

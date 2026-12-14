@@ -69,8 +69,9 @@ class LiveIndex:
         self.generation += 1
         self.key = self.snapshot = None
 
-    def scan(self, col, config, nid):
-        key = (id(col), json.dumps(config, sort_keys=True))
+    def scan(self, col, config, nid, ignored=None):
+        cache_config = {k: v for k, v in config.items() if k != 'ignored_pairs'}
+        key = (id(col), json.dumps(cache_config, sort_keys=True))
         generation = self.generation
         snapshot = self.snapshot if key == self.key else None
         if snapshot is None:
@@ -97,7 +98,7 @@ class LiveIndex:
         if nid in snapshot.notes:
             for value in snapshot.normalized(snapshot.notes[nid]).values():
                 candidates.update(snapshot.buckets.get(value, ()))
-        result = scan_collection(col, config, [nid], records=[snapshot.notes[i] for i in sorted(candidates)])
+        result = scan_collection(col, config, [nid], records=[snapshot.notes[i] for i in sorted(candidates)], ignored=ignored)
         result['note_count'] = len(snapshot.notes)
         result['statistics'] = snapshot.statistics()
         result['overlap'] = [{'notes': stat['notes'],

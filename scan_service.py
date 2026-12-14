@@ -26,7 +26,7 @@ def source_query(config, source):
 
 
 def scan_collection(col, config, selected_ids=(), cancel=None, progress=None, preview=False,
-                    snapshot_out=None, records=None):
+                    snapshot_out=None, records=None, ignored=None):
     def check():
         if cancel is not None and cancel.is_set():
             raise ScanCancelled()
@@ -91,10 +91,13 @@ def scan_collection(col, config, selected_ids=(), cancel=None, progress=None, pr
     if progress:
         progress(f"Comparing values from {len(notes):,} notes…")
     fields = sorted({field for note in notes for field in note["scan_fields"]})
+    effective_ignored = list(config.get("ignored_pairs") or ())
+    if ignored:
+        effective_ignored.extend(ignored)
     matches = analyze(notes, fields, config["mode"], row_scoped=True,
                       options=config.get("options"),
                       seeds=selected if operation == "against" else None,
-                      check_cancel=check, ignored=config.get("ignored_pairs")) if fields else []
+                      check_cancel=check, ignored=effective_ignored) if fields else []
     affected = {match[f"{side}_note_id"] for match in matches for side in ("left", "right")}
     for nid in affected:
         check()
@@ -108,6 +111,7 @@ def scan_collection(col, config, selected_ids=(), cancel=None, progress=None, pr
         matched = {nid for nid, data in metadata.items() if i in data["sources"]}
         overlap.append({"notes": stat["notes"], "matched": len(matched),
                         "percent": len(matched) * 100 / stat["notes"] if stat["notes"] else 0})
+    clean_config = {k: copy.deepcopy(v) for k, v in config.items() if k != "ignored_pairs"}
     return {"note_count": len(notes), "matches": matches, "fields": fields, "metadata": metadata,
-            "config": copy.deepcopy(config), "statistics": statistics, "overlap": overlap,
+            "config": clean_config, "statistics": statistics, "overlap": overlap,
             "scanned_at": datetime.now(timezone.utc).isoformat()}

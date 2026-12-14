@@ -1,7 +1,14 @@
 import os, sys, types, copy, importlib.util
 from pathlib import Path
 os.environ['QT_QPA_PLATFORM'] = 'offscreen'
-qt_dll = os.add_dll_directory(r'C:\Program Files\Anki\app_packages\PyQt6\Qt6\bin')
+anki_dir = next(
+    (p for p in (
+        Path(r'C:\Program Files\Anki'),
+        Path(os.environ.get('LOCALAPPDATA', '')) / 'Programs' / 'Anki',
+    ) if (p / 'app_packages' / 'PyQt6' / 'Qt6' / 'bin').is_dir()),
+    Path(r'C:\Program Files\Anki'),
+)
+qt_dll = os.add_dll_directory(str(anki_dir / 'app_packages' / 'PyQt6' / 'Qt6' / 'bin'))
 from PyQt6 import QtWidgets, QtGui, QtCore
 app = QtWidgets.QApplication([])
 QtGui.QFontDatabase.addApplicationFont(r'C:\Windows\Fonts\segoeui.ttf')
@@ -192,11 +199,63 @@ results.replace_result(empty)
 assert not results.groups and results.notes.topLevelItemCount() == 0
 assert all(choice.count() == 0 for choice in results.note_choices)
 results.replace_result(scanned)
+# Session ignore: immediate, never persisted, live restore via undo/clear, synced across windows, respected by CSV.
+second = ResultsDialog(copy.deepcopy(scanned), browser)
+second.show()
+app.processEvents()
 results.set_checks(True)
-results.ignore_selected()
+results.ignore_selected_for_session()
+assert not results.groups and not second.groups
+assert '1 session-ignored' in results.summary.text()
+assert not configuration.get('profiles', {}).get('QA', {}).get('ignored_pairs')
+assert results.undo_session_action.isEnabled()
+assert results.clear_session_action.isEnabled()
+export_path = root / '.qa' / 'export-session-ignored.csv'
+result_module.QFileDialog.getSaveFileName = lambda *args: (str(export_path), 'CSV files (*.csv)')
+results.export()
+assert export_path.read_text(encoding='utf-8-sig').strip().splitlines()[1:] == []
+export_path.unlink()
+results.undo_last_session_ignore()
+assert len(results.groups) == 1 and len(second.groups) == 1
+assert 'session-ignored' not in results.summary.text()
+assert not results.undo_session_action.isEnabled()
+assert not results.clear_session_action.isEnabled()
+# Cross-scan restore notice when pair was excluded before the scan ran.
+results.set_checks(True)
+results.ignore_selected_for_session()
+rescan = addon.scan_collection(col, fixture.config('within'), [1, 3], ignored=addon.ignore_state.effective_pairs())
+assert not rescan['matches']
+assert 'ignored_pairs' not in rescan['config']
+second.replace_result(rescan)
+notices.clear()
+tooltip_messages = []
+result_module.tooltip = lambda text, *args, **kwargs: tooltip_messages.append(text)
+second.clear_session_ignores()
+assert any('Rerun the scan' in msg for msg in tooltip_messages), tooltip_messages
+assert len(results.groups) == 1
+# Permanent ignore persists to profile config; CheckerDialog displays both counts and resets independently.
+results.set_checks(True)
+results.ignore_selected_permanently()
 assert not results.groups
-assert configuration['profiles']['QA']['ignored_pairs']
+assert configuration['profiles']['QA']['ignored_pairs'] == [[1, 3]]
+addon.ignore_state.ignore_session([(2, 4)])
+checker.changed()
+assert '1 permanent · 1 session-only' in checker.ignore_label.text(), checker.ignore_label.text()
+assert checker.clear_session_action.isEnabled() and checker.clear_permanent_action.isEnabled()
+checker.reset_session_ignored()
+assert addon.ignore_state.session_count() == 0
+assert configuration['profiles']['QA']['ignored_pairs'] == [[1, 3]]
+# profile_will_close clears session ignores while keeping permanent ignores intact.
+addon.ignore_state.ignore_session([(2, 4)])
+for hook in aqt.gui_hooks.profile_will_close:
+    hook()
+assert addon.ignore_state.session_count() == 0
+assert configuration['profiles']['QA']['ignored_pairs'] == [[1, 3]]
+checker.changed()
+checker.reset_permanent_ignored()
+assert configuration['profiles']['QA']['ignored_pairs'] == []
 assert not messages, messages
+second.close()
 results.close()
 checker.close()
 opened = []
