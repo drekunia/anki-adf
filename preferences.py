@@ -1,5 +1,6 @@
 """Local preferences; note-pair decisions and history belong to one profile."""
 from aqt import mw
+from .ignore_state import IgnoreState
 from .scan_history import unique_history
 
 
@@ -21,22 +22,20 @@ def save_profile(data):
     save_settings(config)
 
 
-def ignored_pairs():
+def _load_permanent_ignored():
     return profile_settings().get("ignored_pairs", [])
 
 
-def ignore_pairs(pairs):
+def _save_permanent_ignored(pairs):
     data = profile_settings()
-    saved = {tuple(sorted(pair)) for pair in data.get("ignored_pairs", [])}
-    saved.update(tuple(sorted(pair)) for pair in pairs)
-    data["ignored_pairs"] = [list(pair) for pair in sorted(saved)]
+    data["ignored_pairs"] = pairs
     save_profile(data)
 
 
-def clear_ignored():
-    data = profile_settings()
-    data["ignored_pairs"] = []
-    save_profile(data)
+ignore_state = IgnoreState(
+    load_permanent=_load_permanent_ignored,
+    save_permanent=_save_permanent_ignored,
+)
 
 
 def recent_scans():

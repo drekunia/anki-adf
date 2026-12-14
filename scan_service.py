@@ -1,7 +1,7 @@
 """Read-only collection access for scans and configuration previews."""
 
+from .config_model import strip_ignored_pairs
 from .duplicate_core import ScanCancelled, analyze, normalize
-import copy
 from datetime import datetime, timezone
 
 
@@ -26,7 +26,7 @@ def source_query(config, source):
 
 
 def scan_collection(col, config, selected_ids=(), cancel=None, progress=None, preview=False,
-                    snapshot_out=None, records=None):
+                    snapshot_out=None, records=None, ignored=None):
     def check():
         if cancel is not None and cancel.is_set():
             raise ScanCancelled()
@@ -43,7 +43,7 @@ def scan_collection(col, config, selected_ids=(), cancel=None, progress=None, pr
             check()
             ids = set(col.find_notes(source_query(config, source)))
             ids -= excluded
-            if operation == "within":
+            if operation == "within" or (operation == "against" and config.get("mode") == "cross" and index == 0):
                 ids &= selected
             counts.append(len(ids))
             samples.append(None)
@@ -91,10 +91,13 @@ def scan_collection(col, config, selected_ids=(), cancel=None, progress=None, pr
     if progress:
         progress(f"Comparing values from {len(notes):,} notes…")
     fields = sorted({field for note in notes for field in note["scan_fields"]})
+    effective_ignored = list(config.get("ignored_pairs") or ())
+    if ignored:
+        effective_ignored.extend(ignored)
     matches = analyze(notes, fields, config["mode"], row_scoped=True,
                       options=config.get("options"),
                       seeds=selected if operation == "against" else None,
-                      check_cancel=check, ignored=config.get("ignored_pairs")) if fields else []
+                      check_cancel=check, ignored=effective_ignored) if fields else []
     affected = {match[f"{side}_note_id"] for match in matches for side in ("left", "right")}
     for nid in affected:
         check()
@@ -109,5 +112,5 @@ def scan_collection(col, config, selected_ids=(), cancel=None, progress=None, pr
         overlap.append({"notes": stat["notes"], "matched": len(matched),
                         "percent": len(matched) * 100 / stat["notes"] if stat["notes"] else 0})
     return {"note_count": len(notes), "matches": matches, "fields": fields, "metadata": metadata,
-            "config": copy.deepcopy(config), "statistics": statistics, "overlap": overlap,
+            "config": strip_ignored_pairs(config), "statistics": statistics, "overlap": overlap,
             "scanned_at": datetime.now(timezone.utc).isoformat()}

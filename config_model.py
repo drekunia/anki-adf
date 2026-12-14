@@ -1,4 +1,10 @@
 """Canonical comparison settings, including migration of older scope options."""
+import copy
+
+
+def strip_ignored_pairs(config):
+    """Return a deep copy of comparison config without transient ignored-pair lists."""
+    return {key: copy.deepcopy(value) for key, value in config.items() if key != "ignored_pairs"}
 
 
 def canonical_config(value):
