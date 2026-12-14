@@ -5,10 +5,11 @@ from datetime import datetime
 import aqt
 from aqt import gui_hooks, mw
 from aqt.operations import CollectionOp, QueryOp
-from aqt.qt import (QCheckBox, QComboBox, QDialog, QFileDialog, QGroupBox, QHBoxLayout,
-                    QLabel, QLineEdit, QMenu, QPushButton, QSpinBox, QSplitter, QTextBrowser,
-                    QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget, Qt)
+from aqt.qt import (QCheckBox, QComboBox, QCompleter, QDialog, QFileDialog, QGroupBox,
+                    QHBoxLayout, QLabel, QLineEdit, QMenu, QPushButton, QSpinBox, QSplitter,
+                    QTextBrowser, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget, Qt)
 from aqt.utils import askUser, qconnect, showInfo, showWarning, tooltip
+from .deck_move import execute_deck_move, normal_decks, plan_deck_move
 from .duplicate_core import group_matches, normalize, save_report, tag_targets
 from .browser_window import browser_window, prepare_dialog, save_dialog_state, show_dialog, track_normal_size
 from .ignore_state import extract_checked_pairs, partition_restored_pairs
@@ -24,6 +25,10 @@ STATUS = {'match': 'Exact text match', 'normalized-match': 'Normalized match',
 REVIEW = {'reading-mismatch', 'spelling-mismatch', 'missing-reading'}
 ROLE = Qt.ItemDataRole.UserRole
 _open_results = set()
+
+
+def _count(n, noun):
+    return f"{n:,} {noun}{'' if n == 1 else 's'}"
 
 
 def added(nid):
@@ -86,7 +91,7 @@ class ResultsDialog(QDialog):
         self.stats.setWordWrap(True)
         layout.addWidget(self.stats)
         hint = QLabel('Click a group or note to show it in Browse. Checking a group selects its notes. '
-                      'Details and tags are a scan snapshot; rerun after edits.', self)
+                      'Details, decks and tags are a scan snapshot; rerun after edits.', self)
         hint.setWordWrap(True)
         layout.addWidget(hint)
         line = QHBoxLayout()
@@ -110,7 +115,7 @@ class ResultsDialog(QDialog):
                              ('Only already-tagged notes', TagStateFilter.ALREADY_TAGGED),
                              ('Only notes missing tags', TagStateFilter.MISSING_TAGS)]:
             self.tags.addItem(label, value)
-        self.tags.setToolTip('Uses the tags entered under Bulk actions. Already-tagged notes have all selected tags; notes missing tags lack at least one. Groups remain visible for context; tagging is restricted to notes matching this filter.')
+        self.tags.setToolTip('Uses the tags entered under Bulk actions. Already-tagged notes have all selected tags; notes missing tags lack at least one. Groups remain visible for context; bulk actions are restricted to notes matching this filter.')
         self.minimum = QSpinBox(self)
         self.minimum.setRange(2, 1000000)
         self.minimum.setValue(2)
@@ -188,19 +193,13 @@ class ResultsDialog(QDialog):
         bulk = QGroupBox('Bulk actions — apply to checked notes in visible groups', self)
         bulk_layout = QVBoxLayout(bulk)
         line = QHBoxLayout()
-        self.tag = TagPicker(self)
-        self.tag.setToolTip('Enter space-separated tags or pick from collection tags. Leave empty to use the default tag: duplicate.')
         self.side = QComboBox(self)
         self.side.addItem('Both / all sources', None)
         for i, source in enumerate(result.get('config', {}).get('sources', [])):
             label = f"Source {chr(65 + i)}" if result.get('config', {}).get('mode') == 'cross' else f"Field {i + 1}"
             self.side.addItem(f"{label}: {source.get('model') or 'Any type'} → {source['field']}", i)
-        self.tag_button = QPushButton('Tag 0 notes', self)
-        line.addWidget(QLabel('Tags:'))
-        line.addWidget(self.tag, 1)
         line.addWidget(QLabel('Target:'))
-        line.addWidget(self.side, 2)
-        line.addWidget(self.tag_button)
+        line.addWidget(self.side, 1)
         bulk_layout.addLayout(line)
         line = QHBoxLayout()
         self.review_options = {}
@@ -214,6 +213,28 @@ class ResultsDialog(QDialog):
             self.review_options[status] = box
             line.addWidget(box)
             qconnect(box.toggled, self.update_checked)
+        bulk_layout.addLayout(line)
+        line = QHBoxLayout()
+        self.tag = TagPicker(self)
+        self.tag.setToolTip('Enter space-separated tags or pick from collection tags. Leave empty to use the default tag: duplicate.')
+        self.tag_button = QPushButton('Tag 0 notes', self)
+        line.addWidget(QLabel('Tags:'))
+        line.addWidget(self.tag, 1)
+        line.addWidget(self.tag_button)
+        bulk_layout.addLayout(line)
+        line = QHBoxLayout()
+        self.deck = QComboBox(self)
+        self.deck.setEditable(True)
+        self.deck.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        self.deck.completer().setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+        self.deck.completer().setFilterMode(Qt.MatchFlag.MatchContains)
+        self.deck.completer().setCompletionMode(QCompleter.CompletionMode.PopupCompletion)
+        self.deck.lineEdit().setPlaceholderText('Choose or enter destination deck…')
+        self.refresh_decks(preserve_text=False)
+        self.move_button = QPushButton('Move 0 notes', self)
+        line.addWidget(QLabel('Deck:'))
+        line.addWidget(self.deck, 1)
+        line.addWidget(self.move_button)
         bulk_layout.addLayout(line)
         self.checked_label = QLabel(self)
         self.checked_label.setWordWrap(True)
@@ -241,6 +262,7 @@ class ResultsDialog(QDialog):
             qconnect(getattr(control, signal), self.filter)
         qconnect(self.tag.changed, self.filter)
         qconnect(self.tag.about_to_open, self.refresh_collection_tags)
+        qconnect(self.deck.editTextChanged, self.update_checked)
         qconnect(self.side.currentIndexChanged, self.update_checked)
         qconnect(self.sorting.currentIndexChanged, self.apply_sort)
         qconnect(check.clicked, lambda: self.set_checks(True))
@@ -252,6 +274,7 @@ class ResultsDialog(QDialog):
         qconnect(export.clicked, self.export)
         qconnect(search_again.clicked, self.search_again)
         qconnect(self.tag_button.clicked, self.tag_notes)
+        qconnect(self.move_button.clicked, self.move_notes)
         qconnect(close.clicked, self.close)
         qconnect(self.finished, self._on_finished)
         _open_results.add(self)
@@ -360,6 +383,7 @@ class ResultsDialog(QDialog):
         for box in self.review_options.values():
             box.setChecked(False)
         self.export_status.hide()
+        self.refresh_decks(preserve_text=False)
         self.populate()
         self.raise_()
         self.activateWindow()
@@ -506,6 +530,30 @@ class ResultsDialog(QDialog):
             ids = {nid for nid in ids if note_matches_tag_state(self.result['metadata'][nid]['tags'], filter_tags, tag_state)}
         return ids
 
+    def refresh_decks(self, preserve_text=True):
+        text = self.deck.currentText() if preserve_text else ''
+        self.deck.blockSignals(True)
+        self.deck.clear()
+        if mw.col is not None:
+            for name in normal_decks(mw.col):
+                self.deck.addItem(name, name)
+        self.deck.setCurrentIndex(-1)
+        self.deck.setEditText(text)
+        self.deck.blockSignals(False)
+
+    def refresh_notes_decks(self):
+        if self.current_group is None:
+            return
+        metadata = self.result.get('metadata', {})
+        self.updating = True
+        for i in range(self.notes.topLevelItemCount()):
+            row = self.notes.topLevelItem(i)
+            nid = row.data(0, ROLE)
+            decks_text = ', '.join(metadata.get(nid, {}).get('decks', []))
+            row.setText(2, decks_text)
+            row.setToolTip(2, decks_text)
+        self.updating = False
+
     def update_checked(self, *_):
         if self.updating:
             return
@@ -514,6 +562,8 @@ class ResultsDialog(QDialog):
         groups = len(self.checked_groups())
         checked = len({nid for _, selected in self.checked_groups() for nid in selected})
         self.tag_button.setText(f'Tag {len(ids):,} notes')
+        self.move_button.setText(f'Move {len(ids):,} notes')
+        self.move_button.setEnabled(bool(ids) and bool(self.deck.currentText().strip()))
         if not parsed.is_valid:
             bad = ', '.join(f'"{t}"' for t in parsed.invalid_tags)
             self.checked_label.setText(f'{groups:,} groups selected · {checked:,} notes checked · Invalid tag: {bad} (empty :: segment)')
@@ -523,7 +573,7 @@ class ResultsDialog(QDialog):
         note_tags = {nid: self.result.get('metadata', {}).get(nid, {}).get('tags', []) for nid in ids}
         already, missing = partition_tag_status(note_tags, effective)
         counts = _format_tag_counts(len(effective), len(missing), len(already))
-        self.checked_label.setText(f'{groups:,} groups selected · {checked:,} notes checked · {len(ids):,} notes will be tagged ({counts})')
+        self.checked_label.setText(f'{groups:,} groups selected · {checked:,} notes checked · {len(ids):,} targeted notes ({counts})')
         self.tag_button.setEnabled(bool(ids) and bool(effective))
 
     def group_clicked(self, item, _column):
@@ -649,6 +699,60 @@ class ResultsDialog(QDialog):
         QueryOp(parent=self, op=read_live, success=confirm).failure(
             lambda exc: showWarning(f'Could not read current note tags:\n{exc}')).run_in_background()
 
+    def move_notes(self):
+        ids, raw_deck = sorted(self.targets()), self.deck.currentText().strip()
+        if not ids or not raw_deck:
+            return
+        def confirm(plan):
+            if plan.status == 'invalid':
+                showWarning(plan.error, parent=self)
+                return
+            if plan.status == 'no_notes':
+                showInfo('Targeted notes no longer exist in Anki. Rerun the scan to refresh results.', parent=self)
+                return
+            deck_name = plan.deck_name
+            if plan.status == 'noop':
+                if plan.already_in_deck_cards:
+                    lines = [f"All {_count(plan.already_in_deck_cards, 'card')} of the targeted notes are already in '{deck_name}'. Nothing to move."]
+                else:
+                    lines = ['The targeted notes have no cards to move.']
+                skipped = plan.skipped_deleted_notes
+                if skipped:
+                    verb = 'no longer exists and was' if skipped == 1 else 'no longer exist and were'
+                    lines.append(f"{_count(skipped, 'targeted note')} {verb} skipped.")
+                showInfo('\n'.join(lines), parent=self)
+                return
+            cards_count = len(plan.card_ids)
+            notes_count = len(plan.moving_note_ids)
+            lines = [f"Move {_count(cards_count, 'card')} (from {_count(notes_count, 'note')}) to '{deck_name}'?"]
+            if plan.already_in_deck_cards:
+                lines.append(f"{_count(plan.already_in_deck_cards, 'card')} already in '{deck_name}' will be skipped.")
+            if plan.filtered_deck_cards:
+                lines.append(f"{_count(plan.filtered_deck_cards, 'card')} will be removed from a filtered deck.")
+            skipped = plan.skipped_deleted_notes
+            if skipped:
+                verb = 'no longer exists' if skipped == 1 else 'no longer exist'
+                lines.append(f"{_count(skipped, 'targeted note')} {verb} and will be skipped.")
+            if plan.creates_deck:
+                lines.append(f"Deck '{deck_name}' does not exist yet and will be created.")
+            lines.append("All sibling cards of each targeted note will move together. Undo is available in Anki.")
+            if not askUser('\n'.join(lines), parent=self):
+                return
+            def success(_):
+                final_deck = plan.deck_name
+                for nid in plan.moving_note_ids:
+                    self.result['metadata'][nid]['decks'] = [final_deck]
+                if plan.creates_deck:
+                    self.refresh_decks(preserve_text=True)
+                self.refresh_notes_decks()
+                self.filter()
+                self.render_details()
+                tooltip(f"Moved {_count(cards_count, 'card')} (from {_count(notes_count, 'note')}) to '{final_deck}'.", parent=self)
+            CollectionOp(parent=self, op=lambda col: execute_deck_move(col, plan)).success(success).failure(
+                lambda exc: showWarning(f'Could not move cards:\n{exc}', parent=self)).run_in_background()
+        QueryOp(parent=self, op=lambda col: plan_deck_move(col, ids, raw_deck), success=confirm).failure(
+            lambda exc: showWarning(f'Could not read current note decks:\n{exc}', parent=self)).run_in_background()
+
     def _on_finished(self, *_):
         _open_results.discard(self)
         ignore_state.unsubscribe(self._on_ignore_state_changed)
@@ -694,16 +798,30 @@ def _refresh_all_open_results_tags(*_):
         dialog.refresh_collection_tags()
 
 
-def _refresh_open_results_tags(changes, _handler):
+def _refresh_all_open_results_decks(*_):
+    if mw.col is None:
+        return
+    for dialog in list(_open_results):
+        dialog.refresh_decks(preserve_text=True)
+
+
+def _refresh_open_results(changes, _handler):
     if getattr(changes, 'tag', False):
         _refresh_all_open_results_tags()
+    if getattr(changes, 'deck', False):
+        _refresh_all_open_results_decks()
+
+
+def _refresh_open_results_on_sync(*_):
+    _refresh_all_open_results_tags()
+    _refresh_all_open_results_decks()
 
 
 def _close_results():
     for dialog in list(_open_results): dialog.close()
 
 
-gui_hooks.operation_did_execute.append(_refresh_open_results_tags)
+gui_hooks.operation_did_execute.append(_refresh_open_results)
 if hasattr(gui_hooks, 'sync_did_finish'):
-    gui_hooks.sync_did_finish.append(_refresh_all_open_results_tags)
+    gui_hooks.sync_did_finish.append(_refresh_open_results_on_sync)
 gui_hooks.profile_will_close.append(_close_results)
