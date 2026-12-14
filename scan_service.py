@@ -1,7 +1,7 @@
 """Read-only collection access for scans and configuration previews."""
 
+from .config_model import strip_ignored_pairs
 from .duplicate_core import ScanCancelled, analyze, normalize
-import copy
 from datetime import datetime, timezone
 
 
@@ -111,7 +111,6 @@ def scan_collection(col, config, selected_ids=(), cancel=None, progress=None, pr
         matched = {nid for nid, data in metadata.items() if i in data["sources"]}
         overlap.append({"notes": stat["notes"], "matched": len(matched),
                         "percent": len(matched) * 100 / stat["notes"] if stat["notes"] else 0})
-    clean_config = {k: copy.deepcopy(v) for k, v in config.items() if k != "ignored_pairs"}
     return {"note_count": len(notes), "matches": matches, "fields": fields, "metadata": metadata,
-            "config": clean_config, "statistics": statistics, "overlap": overlap,
+            "config": strip_ignored_pairs(config), "statistics": statistics, "overlap": overlap,
             "scanned_at": datetime.now(timezone.utc).isoformat()}

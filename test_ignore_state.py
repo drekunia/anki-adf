@@ -4,25 +4,25 @@ import unittest
 from ignore_state import (
     IgnoreState,
     extract_checked_pairs,
-    filter_matches,
     partition_restored_pairs,
-    recompute_overlap,
 )
+
+
+def _make_state(initial=()):
+    persisted = [list(pair) for pair in initial]
+    writes = []
+
+    def save_perm(pairs):
+        writes.append(pairs)
+        persisted[:] = pairs
+
+    state = IgnoreState(load_permanent=lambda: list(persisted), save_permanent=save_perm)
+    return state, persisted, writes
 
 
 class IgnoreStateTests(unittest.TestCase):
     def test_session_ignore_is_symmetric_and_never_persists(self):
-        persisted = [[10, 20]]
-        writes = []
-
-        def load_perm():
-            return list(persisted)
-
-        def save_perm(pairs):
-            writes.append(pairs)
-            persisted[:] = pairs
-
-        state = IgnoreState(load_permanent=load_perm, save_permanent=save_perm)
+        state, _, writes = _make_state([[10, 20]])
 
         added = state.ignore_session([(5, 2), (2, 5)])
 
@@ -35,13 +35,7 @@ class IgnoreStateTests(unittest.TestCase):
         self.assertEqual(state.permanent_count(), 1)
 
     def test_permanent_ignore_persists_and_supersedes_session_duplicates(self):
-        persisted = [[10, 20]]
-        writes = []
-
-        state = IgnoreState(
-            load_permanent=lambda: list(persisted),
-            save_permanent=lambda pairs: (writes.append(pairs), persisted.__setitem__(slice(None), pairs)),
-        )
+        state, persisted, writes = _make_state([[10, 20]])
         state.ignore_session([(3, 1), (4, 2)])
         self.assertEqual(state.session_count(), 2)
 
@@ -56,11 +50,7 @@ class IgnoreStateTests(unittest.TestCase):
         self.assertEqual(state.permanent_count(), 3)
 
     def test_lifo_session_undo_never_undoes_permanent_ignores(self):
-        persisted = []
-        state = IgnoreState(
-            load_permanent=lambda: list(persisted),
-            save_permanent=lambda pairs: persisted.__setitem__(slice(None), pairs),
-        )
+        state, _, _ = _make_state()
         self.assertFalse(state.can_undo_session())
 
         state.ignore_session([(1, 2)])
@@ -82,12 +72,7 @@ class IgnoreStateTests(unittest.TestCase):
         self.assertEqual(state.undo_last_session(), set())
 
     def test_clear_session_and_permanent_are_independent_and_profile_reset_clears_session(self):
-        persisted = [[1, 2]]
-        writes = []
-        state = IgnoreState(
-            load_permanent=lambda: list(persisted),
-            save_permanent=lambda pairs: (writes.append(pairs), persisted.__setitem__(slice(None), pairs)),
-        )
+        state, persisted, writes = _make_state([[1, 2]])
         state.ignore_session([(3, 4)])
 
         cleared_session = state.clear_session()
@@ -111,11 +96,7 @@ class IgnoreStateTests(unittest.TestCase):
         self.assertEqual(state.session_pairs(), [[11, 12]])
 
     def test_promoting_last_session_pair_to_permanent_prunes_empty_undo_frame(self):
-        persisted = []
-        state = IgnoreState(
-            load_permanent=lambda: list(persisted),
-            save_permanent=lambda pairs: persisted.__setitem__(slice(None), pairs),
-        )
+        state, _, _ = _make_state()
         state.ignore_session([(1, 2)])
         self.assertTrue(state.can_undo_session())
 
@@ -182,11 +163,7 @@ class IgnoreStateTests(unittest.TestCase):
         self.assertEqual(prior_excluded2, {(9, 10)})
 
     def test_subscribers_notified_on_state_changes_and_can_unsubscribe(self):
-        persisted = []
-        state = IgnoreState(
-            load_permanent=lambda: list(persisted),
-            save_permanent=lambda pairs: persisted.__setitem__(slice(None), pairs),
-        )
+        state, _, _ = _make_state()
         events = []
         listener = lambda: events.append('changed')
         state.subscribe(listener)
@@ -202,8 +179,6 @@ class IgnoreStateTests(unittest.TestCase):
         state.unsubscribe(listener)
         state.ignore_session([(7, 8)])
         self.assertEqual(len(events), 6)
-
-
 
 
 if __name__ == '__main__':

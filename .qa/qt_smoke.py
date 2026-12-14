@@ -24,11 +24,12 @@ col.models = types.SimpleNamespace(all=lambda: [
 col.decks.all_names_and_ids = lambda: [types.SimpleNamespace(name='A'), types.SimpleNamespace(name='B')]
 col.tags = types.SimpleNamespace(bulk_add=lambda ids, tag: [col.notes[nid].tags.append(tag) for nid in ids if tag not in col.notes[nid].tags])
 configuration = {'last': fixture.config(), 'presets': {'Demo': fixture.config()}, 'default_preset': 'Demo'}
+config_writes = []
 mw = QtWidgets.QMainWindow()
 mw.col = col
 mw.pm = types.SimpleNamespace(name='QA')
 mw.addonManager = types.SimpleNamespace(getConfig=lambda _: copy.deepcopy(configuration),
-    writeConfig=lambda _, data: (configuration.clear(), configuration.update(copy.deepcopy(data))))
+    writeConfig=lambda _, data: (config_writes.append(copy.deepcopy(data)), configuration.clear(), configuration.update(copy.deepcopy(data))))
 mw.form = types.SimpleNamespace(menuTools=QtWidgets.QMenu(mw))
 mw.garbage_collect_on_dialog_finish = lambda _: None
 browser = QtWidgets.QMainWindow()
@@ -199,12 +200,14 @@ results.replace_result(empty)
 assert not results.groups and results.notes.topLevelItemCount() == 0
 assert all(choice.count() == 0 for choice in results.note_choices)
 results.replace_result(scanned)
-# Session ignore: immediate, never persisted, live restore via undo/clear, synced across windows, respected by CSV.
+# Session ignore: immediate, zero config writes, live restore via undo/clear, synced across windows, respected by CSV.
 second = ResultsDialog(copy.deepcopy(scanned), browser)
 second.show()
 app.processEvents()
+writes_before_session = len(config_writes)
 results.set_checks(True)
 results.ignore_selected_for_session()
+assert len(config_writes) == writes_before_session
 assert not results.groups and not second.groups
 assert '1 session-ignored' in results.summary.text()
 assert not configuration.get('profiles', {}).get('QA', {}).get('ignored_pairs')
@@ -216,13 +219,18 @@ results.export()
 assert export_path.read_text(encoding='utf-8-sig').strip().splitlines()[1:] == []
 export_path.unlink()
 results.undo_last_session_ignore()
+assert len(config_writes) == writes_before_session
 assert len(results.groups) == 1 and len(second.groups) == 1
 assert 'session-ignored' not in results.summary.text()
 assert not results.undo_session_action.isEnabled()
 assert not results.clear_session_action.isEnabled()
+results.export()
+assert len(export_path.read_text(encoding='utf-8-sig').strip().splitlines()[1:]) == 1
+export_path.unlink()
 # Cross-scan restore notice when pair was excluded before the scan ran.
 results.set_checks(True)
 results.ignore_selected_for_session()
+assert len(config_writes) == writes_before_session
 rescan = addon.scan_collection(col, fixture.config('within'), [1, 3], ignored=addon.ignore_state.effective_pairs())
 assert not rescan['matches']
 assert 'ignored_pairs' not in rescan['config']
@@ -231,32 +239,36 @@ notices.clear()
 tooltip_messages = []
 result_module.tooltip = lambda text, *args, **kwargs: tooltip_messages.append(text)
 second.clear_session_ignores()
+assert len(config_writes) == writes_before_session
 assert any('Rerun the scan' in msg for msg in tooltip_messages), tooltip_messages
 assert len(results.groups) == 1
 # Permanent ignore persists to profile config; CheckerDialog displays both counts and resets independently.
 results.set_checks(True)
 results.ignore_selected_permanently()
+assert len(config_writes) == writes_before_session + 1
 assert not results.groups
 assert configuration['profiles']['QA']['ignored_pairs'] == [[1, 3]]
+writes_after_permanent = len(config_writes)
 addon.ignore_state.ignore_session([(2, 4)])
 checker.changed()
 assert '1 permanent · 1 session-only' in checker.ignore_label.text(), checker.ignore_label.text()
 assert checker.clear_session_action.isEnabled() and checker.clear_permanent_action.isEnabled()
 checker.reset_session_ignored()
+assert len(config_writes) == writes_after_permanent
 assert addon.ignore_state.session_count() == 0
 assert configuration['profiles']['QA']['ignored_pairs'] == [[1, 3]]
-# profile_will_close clears session ignores while keeping permanent ignores intact.
+# profile_will_close clears session ignores while keeping permanent ignores intact (zero config writes).
 addon.ignore_state.ignore_session([(2, 4)])
 for hook in aqt.gui_hooks.profile_will_close:
     hook()
 assert addon.ignore_state.session_count() == 0
 assert configuration['profiles']['QA']['ignored_pairs'] == [[1, 3]]
+assert not results.isVisible()
 checker.changed()
 checker.reset_permanent_ignored()
 assert configuration['profiles']['QA']['ignored_pairs'] == []
 assert not messages, messages
 second.close()
-results.close()
 checker.close()
 opened = []
 addon.CheckerDialog = lambda owner, initial_config=None: types.SimpleNamespace(exec=lambda: (opened.append(owner), 0)[1])

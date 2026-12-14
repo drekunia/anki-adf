@@ -7,6 +7,7 @@ import copy
 import json
 from collections import Counter, defaultdict
 
+from .config_model import strip_ignored_pairs
 from .duplicate_core import normalize
 from .scan_service import scan_collection, source_query
 
@@ -70,8 +71,7 @@ class LiveIndex:
         self.key = self.snapshot = None
 
     def scan(self, col, config, nid, ignored=None):
-        cache_config = {k: v for k, v in config.items() if k != 'ignored_pairs'}
-        key = (id(col), json.dumps(cache_config, sort_keys=True))
+        key = (id(col), json.dumps(strip_ignored_pairs(config), sort_keys=True))
         generation = self.generation
         snapshot = self.snapshot if key == self.key else None
         if snapshot is None:

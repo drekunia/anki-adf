@@ -13,7 +13,7 @@ from .duplicate_core import ScanCancelled
 from .scan_service import scan_collection
 from .results_ui import show_results
 from .preferences import ignore_state, settings, save_settings, recent_scans, save_recent_scan
-from .config_model import canonical_config
+from .config_model import canonical_config, strip_ignored_pairs
 from .live_index import LiveIndex
 
 _live_index = LiveIndex()
@@ -332,7 +332,6 @@ class CheckerDialog(QDialog):
         self.clear_session_action.setEnabled(session_count > 0)
         self.clear_permanent_action.setText(f'Clear permanent ignores ({permanent_count:,})…')
         self.clear_permanent_action.setEnabled(permanent_count > 0)
-        self.reset_ignore_button.setEnabled(permanent_count > 0 or session_count > 0)
         self.scope_hint.setText('Every source filters within this scope. Decks include subdecks.' if operation in ('collection', 'decks') else
             f'{count:,} selected notes. ' + ('Compare within this selection.' if operation == 'within' else
             'Only pairs involving a selected note are returned. Scope and source filters apply to both sides.'))
@@ -514,7 +513,7 @@ class CheckerDialog(QDialog):
 
 
 def run_scan(config, selected_ids, parent, on_result=None):
-    config = {k: copy.deepcopy(v) for k, v in config.items() if k != 'ignored_pairs'}
+    config = strip_ignored_pairs(config)
     effective_ignored = ignore_state.effective_pairs()
     cancel, progress_text = Event(), ['Finding participating notes…']
     progress = QProgressDialog(progress_text[0], 'Cancel', 0, 0, parent)
@@ -534,9 +533,8 @@ def run_scan(config, selected_ids, parent, on_result=None):
         cleanup()
         if not stopped:
             from .duplicate_core import group_matches
-            stored = {k: v for k, v in config.items() if k != 'ignored_pairs'}
             entry = {'time': result['scanned_at'], 'groups': len(group_matches(result['matches'])),
-                     'notes': result['note_count'], 'config': stored}
+                     'notes': result['note_count'], 'config': config}
             if config.get('operation') in ('within', 'against'):
                 entry['selected_ids'] = sorted(set(selected_ids))
             save_recent_scan(entry)

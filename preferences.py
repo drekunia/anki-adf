@@ -38,18 +38,6 @@ ignore_state = IgnoreState(
 )
 
 
-def ignored_pairs():
-    return ignore_state.permanent_pairs()
-
-
-def ignore_pairs(pairs):
-    return ignore_state.ignore_permanent(pairs)
-
-
-def clear_ignored():
-    return ignore_state.clear_permanent()
-
-
 def recent_scans():
     data = profile_settings()
     old = data.get('history', [])
