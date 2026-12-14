@@ -67,6 +67,23 @@ try:
     assert len(result['matches']) == 1
     value['ignored_pairs'] = [[int(new.id), int(b.id)]]
     assert index.scan(col, value, int(new.id))['matches'] == []
+    # Undoable multi-card note deletion removes all cards, updates live index, and restores them on Undo.
+    del value['ignored_pairs']
+    cards_before = len(a.cards())
+    assert cards_before == 2
+    def matched_peers(seed_id):
+        return {nid for m in index.scan(col, value, seed_id)['matches']
+                for nid in (m['left_note_id'], m['right_note_id']) if nid != seed_id}
+    assert matched_peers(int(b.id)) == {int(a.id), int(new.id)}
+    col.remove_notes([a.id])
+    assert col.find_notes(f'nid:{a.id}') == []
+    assert col.undo_status().undo
+    index.invalidate()
+    assert matched_peers(int(b.id)) == {int(new.id)}
+    col.undo()
+    assert len(col.get_note(a.id).cards()) == cards_before
+    index.invalidate()
+    assert matched_peers(int(b.id)) == {int(a.id), int(new.id)}
     dest_did = col.decks.id('QA Duplicates')
     assert 'QA Duplicates' in normal_decks(col)
     # Partial already-in-deck: Note a has one card in QA Kaishi and one in QA Mining.
@@ -104,6 +121,6 @@ try:
     col.undo()
     b_card_undone = col.get_note(b.id).cards()[0]
     assert b_card_undone.did == filtered_did and b_card_undone.odid == decks[1]
-    print('PASS: real Anki temporary collection — deck/source search, normalized matching, multiple decks, any-sibling suspension, undoable tags, undoable deck moves, incremental mining index and ignore pairs', flush=True)
+    print('PASS: real Anki temporary collection — deck/source search, normalized matching, multiple decks, any-sibling suspension, undoable tags, undoable note deletion, undoable deck moves, incremental mining index and ignore pairs', flush=True)
 finally:
     col.close()

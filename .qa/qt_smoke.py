@@ -434,6 +434,7 @@ results.deck.setEditText('ShouldClear')
 results.replace_result(empty)
 assert results.tag.text() == ''
 assert not results.groups and results.notes.topLevelItemCount() == 0
+assert 'No duplicates found in this scan' in results.detail_title.text()
 assert all(choice.count() == 0 for choice in results.note_choices)
 assert results.deck.currentText() == ''
 results.replace_result(scanned)
@@ -484,6 +485,7 @@ results.set_checks(True)
 results.ignore_selected_permanently()
 assert len(config_writes) == writes_before_session + 1
 assert not results.groups
+assert results.detail_title.text() == 'All duplicates from this scan have been resolved.', results.detail_title.text()
 assert configuration['profiles']['QA']['ignored_pairs'] == [[1, 3]]
 writes_after_permanent = len(config_writes)
 addon.ignore_state.ignore_session([(2, 4)])
@@ -504,6 +506,221 @@ assert not results.isVisible()
 checker.changed()
 checker.reset_permanent_ignored()
 assert configuration['profiles']['QA']['ignored_pairs'] == []
+# In-place refresh preserves focus (next/previous visible), remaining checkboxes, review options, and Mining preset banner.
+multi_col = fixture.Collection()
+multi_col.notes = {
+    10: fixture.Note(10, {'Expression': 'alpha', 'ExpressionReading': 'a'}, 'Kiku', 1),
+    11: fixture.Note(11, {'Expression': 'alpha', 'ExpressionReading': 'a'}, 'Kiku', 1),
+    20: fixture.Note(20, {'Expression': 'beta', 'ExpressionReading': 'b1'}, 'Kiku', 1),
+    21: fixture.Note(21, {'Expression': 'beta', 'ExpressionReading': 'b2'}, 'Kiku', 1),
+    30: fixture.Note(30, {'Expression': 'gamma', 'ExpressionReading': 'g'}, 'Kiku', 1),
+    31: fixture.Note(31, {'Expression': 'gamma', 'ExpressionReading': 'g'}, 'Kiku', 1),
+}
+multi_cfg = {'operation': 'collection', 'mode': 'all', 'warning_preset': 'Demo',
+             'sources': [{'model': 'Kiku', 'field': 'Expression', 'deck': None}]}
+multi_result = addon.scan_collection(multi_col, multi_cfg)
+multi_dialog = ResultsDialog(copy.deepcopy(multi_result), browser)
+multi_dialog.show()
+app.processEvents()
+multi_dialog.sorting.setCurrentIndex(multi_dialog.sorting.findText('Expression'))
+assert [multi_dialog.tree.topLevelItem(i).text(0) for i in range(3)] == ['alpha', 'beta', 'gamma']
+assert multi_dialog.review_options['reading-mismatch'].isEnabled()
+# Check beta and gamma, focus beta, ignore beta -> focus moves to gamma (next), gamma stays checked.
+multi_dialog.tree.topLevelItem(1).setCheckState(0, QtCore.Qt.CheckState.Checked)
+multi_dialog.tree.topLevelItem(2).setCheckState(0, QtCore.Qt.CheckState.Checked)
+multi_dialog.tree.setCurrentItem(multi_dialog.tree.topLevelItem(1))
+# Uncheck gamma's second note so only beta has both notes checked for ignore, while gamma keeps 1 note checked.
+gamma_idx = multi_dialog.tree.topLevelItem(2).data(0, result_module.ROLE)
+multi_dialog.checked[gamma_idx] = {30}
+multi_dialog.sync_checks()
+multi_dialog.ignore_selected_for_session()
+assert [multi_dialog.tree.topLevelItem(i).text(0) for i in range(2)] == ['alpha', 'gamma']
+assert multi_dialog.tree.currentItem().text(0) == 'gamma', multi_dialog.tree.currentItem().text(0)
+assert multi_dialog.checked.get(multi_dialog.tree.currentItem().data(0, result_module.ROLE)) == {30}
+assert not multi_dialog.review_options['reading-mismatch'].isEnabled()
+assert 'Mining preset: Demo' in multi_dialog.stats.text()
+# Ignore gamma (last visible) -> focus falls back to alpha (previous visible).
+multi_dialog.tree.currentItem().setCheckState(0, QtCore.Qt.CheckState.Checked)
+multi_dialog.ignore_selected_for_session()
+assert [multi_dialog.tree.topLevelItem(i).text(0) for i in range(1)] == ['alpha']
+assert multi_dialog.tree.currentItem().text(0) == 'alpha'
+# Ignore final group -> resolved empty state.
+multi_dialog.tree.currentItem().setCheckState(0, QtCore.Qt.CheckState.Checked)
+multi_dialog.ignore_selected_for_session()
+assert not multi_dialog.groups and multi_dialog.notes.topLevelItemCount() == 0
+assert multi_dialog.detail_title.text() == 'All duplicates from this scan have been resolved.'
+addon.ignore_state.clear_session()
+multi_dialog.close()
+# Single-note deletion: Left/Right panel buttons, note-table context menu, Delete key (no-op on group tree),
+# Browse editor flush, live pre-check counts, default-No, cancel, stale note, multi-group pruning, CSV & Mining preset.
+del_col = fixture.Collection()
+del_col.decks = FakeDeckManager({1: 'A', 2: 'B'})
+del_col.notes = {
+    101: fixture.Note(101, {'Expression': 'alpha', 'ExpressionReading': 'beta'}, 'Kiku', 1, card_reps=[5, 0]),
+    102: fixture.Note(102, {'Expression': 'alpha', 'ExpressionReading': 'x'}, 'Kiku', 1, card_reps=[0]),
+    103: fixture.Note(103, {'Expression': 'gamma', 'ExpressionReading': 'beta'}, 'Kiku', 1, card_reps=[2]),
+    104: fixture.Note(104, {'Expression': 'gamma', 'ExpressionReading': 'beta'}, 'Kiku', 1, card_reps=[0]),
+}
+del_cfg = {'operation': 'collection', 'mode': 'all', 'warning_preset': 'Mining',
+           'sources': [{'model': 'Kiku', 'field': 'Expression', 'deck': None},
+                       {'model': 'Kiku', 'field': 'ExpressionReading', 'deck': None}]}
+del_result = addon.scan_collection(del_col, del_cfg)
+saved_col, col = col, del_col
+mw.col = del_col
+editor_flushes = []
+browser.editor = types.SimpleNamespace(call_after_note_saved=lambda cb: (editor_flushes.append(True), cb()))
+prompts = []
+next_answer = [False]
+orig_ask = result_module.askUser
+result_module.askUser = lambda text, **kwargs: (prompts.append((text, kwargs)), next_answer[0])[1]
+del_dialog = ResultsDialog(copy.deepcopy(del_result), browser)
+del_dialog.show()
+app.processEvents()
+del_dialog.sorting.setCurrentIndex(del_dialog.sorting.findText('Expression'))
+assert [del_dialog.tree.topLevelItem(i).text(0) for i in range(3)] == ['alpha', 'beta', 'gamma']
+assert len(del_dialog.note_delete_buttons) == 2
+assert all(btn.isEnabled() for btn in del_dialog.note_delete_buttons)
+# Delete key on group tree must do nothing.
+QtWidgets.QApplication.sendEvent(del_dialog.tree, QtGui.QKeyEvent(QtCore.QEvent.Type.KeyPress, QtCore.Qt.Key.Key_Delete, QtCore.Qt.KeyboardModifier.NoModifier))
+assert not prompts, 'Delete key on group tree must be a no-op'
+# Cancel deletion via Left panel button: confirms Browse flush, defaultno=True, card/reviewed counts, Undo text, and no mutation.
+del_dialog.tree.setCurrentItem(del_dialog.tree.topLevelItem(0))  # alpha: notes 102, 101
+del_dialog.note_choices[0].setCurrentIndex(del_dialog.note_choices[0].findData(101))
+next_answer[0] = False
+del_dialog.note_delete_buttons[0].click()
+assert len(editor_flushes) == 1
+assert prompts[-1][1].get('defaultno') is True
+assert '1 note' in prompts[-1][0] and '2 cards' in prompts[-1][0] and '1 with review history' in prompts[-1][0] and 'Undo' in prompts[-1][0]
+assert 101 in del_col.notes and len(del_dialog.groups) == 3
+# Confirm deletion of note 101 (in alpha & beta): alpha resolves, beta shrinks to {103, 104}, focus advances to beta, Mining banner kept.
+next_answer[0] = True
+del_dialog.note_delete_buttons[0].click()
+assert 101 not in del_col.notes
+assert [del_dialog.tree.topLevelItem(i).text(0) for i in range(2)] == ['beta', 'gamma']
+assert del_dialog.tree.currentItem().text(0) == 'beta'
+assert 'Mining preset: Mining' in del_dialog.stats.text()
+# Clearing session ignores after deleting note 101 must never resurrect deleted note 101.
+addon.ignore_state.ignore_session([(103, 104)])
+addon.ignore_state.clear_session()
+assert [del_dialog.tree.topLevelItem(i).text(0) for i in range(2)] == ['beta', 'gamma']
+# CSV export excludes deleted note 101.
+del_csv = root / '.qa' / 'delete-smoke.csv'
+result_module.QFileDialog.getSaveFileName = lambda *args: (str(del_csv), 'CSV files (*.csv)')
+del_dialog.export()
+assert '101' not in del_csv.read_text(encoding='utf-8-sig')
+del_csv.unlink()
+# Stale note already deleted externally: Right panel button prunes stale note without error and notifies user.
+del del_col.notes[103]
+del_dialog.note_choices[1].setCurrentIndex(del_dialog.note_choices[1].findData(103))
+prompts_before = len(prompts)
+messages_before = len(messages)
+del_dialog.note_delete_buttons[1].click()
+assert len(prompts) == prompts_before, 'All-stale delete must not ask to delete 0 notes'
+assert len(messages) == messages_before + 1 and 'already deleted' in messages[-1][0]
+assert not del_dialog.groups
+assert del_dialog.detail_title.text() == 'All duplicates from this scan have been resolved.'
+assert all(not btn.isEnabled() for btn in del_dialog.note_delete_buttons)
+messages.clear()
+# Context menu & Delete key on self.notes.
+del_col.notes = {
+    201: fixture.Note(201, {'Expression': 'one', 'ExpressionReading': 'r'}, 'Kiku', 1),
+    202: fixture.Note(202, {'Expression': 'one', 'ExpressionReading': 'r'}, 'Kiku', 1),
+    203: fixture.Note(203, {'Expression': 'one', 'ExpressionReading': 'r'}, 'Kiku', 1),
+}
+single_source_cfg = {'operation': 'collection', 'mode': 'all',
+                     'sources': [{'model': 'Kiku', 'field': 'Expression', 'deck': None}]}
+del_dialog.replace_result(addon.scan_collection(del_col, single_source_cfg))
+menu_actions = []
+orig_menu_exec = result_module.QMenu.exec
+def fake_menu_exec(menu, *_args):
+    menu_actions.extend(a.text() for a in menu.actions())
+    for a in menu.actions():
+        if 'Delete' in a.text():
+            a.trigger()
+result_module.QMenu.exec = fake_menu_exec
+item_rect = del_dialog.notes.visualItemRect(del_dialog.notes.topLevelItem(0))
+target_nid = del_dialog.notes.topLevelItem(0).data(0, result_module.ROLE)
+del_dialog.notes.customContextMenuRequested.emit(item_rect.center())
+result_module.QMenu.exec = orig_menu_exec
+assert any('Delete note' in text for text in menu_actions), menu_actions
+assert target_nid not in del_col.notes and len(del_dialog.groups) == 1
+# Delete key on self.notes deletes selected row and resolves the final 2-note group.
+remaining_nid = del_dialog.notes.topLevelItem(0).data(0, result_module.ROLE)
+del_dialog.notes.setCurrentItem(del_dialog.notes.topLevelItem(0))
+QtWidgets.QApplication.sendEvent(del_dialog.notes, QtGui.QKeyEvent(QtCore.QEvent.Type.KeyPress, QtCore.Qt.Key.Key_Delete, QtCore.Qt.KeyboardModifier.NoModifier))
+assert remaining_nid not in del_col.notes and not del_dialog.groups
+assert del_dialog.detail_title.text() == 'All duplicates from this scan have been resolved.'
+del_dialog.close()
+# Bulk deletion in Bulk actions: shared targets, tag-input independence, summary label, all-copies warning, partial stale, cancel & confirm.
+bulk_col = fixture.Collection()
+bulk_col.decks = FakeDeckManager({1: 'A', 2: 'B'})
+bulk_col.notes = {
+    301: fixture.Note(301, {'Expression': 'alpha', 'ExpressionReading': 'a'}, 'Kiku', 1, card_reps=[3]),
+    302: fixture.Note(302, {'Word': 'alpha', 'WordReading': 'a'}, 'Kaishi', 2, card_reps=[0]),
+    303: fixture.Note(303, {'Expression': 'beta', 'ExpressionReading': 'b1'}, 'Kiku', 1, card_reps=[1]),
+    304: fixture.Note(304, {'Word': 'beta', 'WordReading': 'b2'}, 'Kaishi', 2, card_reps=[0]),
+    305: fixture.Note(305, {'Expression': 'gamma', 'ExpressionReading': 'g'}, 'Kiku', 1, card_reps=[0]),
+    306: fixture.Note(306, {'Word': 'gamma', 'WordReading': 'g'}, 'Kaishi', 2, card_reps=[0]),
+}
+bulk_cfg = fixture.config(mode='cross')
+bulk_result = addon.scan_collection(bulk_col, bulk_cfg)
+col = bulk_col
+mw.col = bulk_col
+prompts.clear()
+bulk_dialog = ResultsDialog(copy.deepcopy(bulk_result), browser)
+bulk_dialog.show()
+app.processEvents()
+assert not bulk_dialog.delete_button.isEnabled()
+assert bulk_dialog.delete_button.text() == 'Delete 0 notes…'
+bulk_dialog.set_checks(True)
+# beta is reading-mismatch so excluded from targets until opted in -> targets = {301, 302, 305, 306}.
+assert bulk_dialog.targets() == {301, 302, 305, 306}, bulk_dialog.targets()
+assert bulk_dialog.delete_button.isEnabled()
+assert bulk_dialog.delete_button.text() == 'Delete 4 notes…'
+assert '4 targeted notes' in bulk_dialog.checked_label.text() and 'will be tagged' not in bulk_dialog.checked_label.text()
+# Invalid tag text disables Tag button but leaves Delete button enabled.
+bulk_dialog.tag.set_text('jp::')
+assert not bulk_dialog.tag_button.isEnabled()
+assert bulk_dialog.delete_button.isEnabled()
+bulk_dialog.tag.clear()
+# All-copies warning when Both / all sources targets all notes in alpha & gamma (2 groups), cancel leaves state unchanged.
+next_answer[0] = False
+bulk_dialog.delete_button.click()
+assert prompts[-1][1].get('defaultno') is True
+assert '4 notes' in prompts[-1][0] and 'ALL copies' in prompts[-1][0] and '2 groups' in prompts[-1][0], prompts[-1][0]
+assert len(bulk_col.notes) == 6 and len(bulk_dialog.groups) == 3
+# Target Source B only -> targets = {302, 306}, no all-copies warning; make 306 stale (partial stale).
+bulk_dialog.side.setCurrentIndex(2)
+assert bulk_dialog.targets() == {302, 306}
+assert bulk_dialog.delete_button.text() == 'Delete 2 notes…'
+del bulk_col.notes[306]
+next_answer[0] = True
+bulk_dialog.delete_button.click()
+assert '1 note (1 card, 0 with review history)' in prompts[-1][0], prompts[-1][0]
+assert '1 note was already deleted' in prompts[-1][0], prompts[-1][0]
+assert 'ALL copies' not in prompts[-1][0], prompts[-1][0]
+assert 302 not in bulk_col.notes and 301 in bulk_col.notes and 305 in bulk_col.notes
+# alpha and gamma resolved; only beta (reading-mismatch) remains!
+assert [g['value'] for g in bulk_dialog.groups] == ['beta']
+# All-stale bulk delete: delete remaining beta notes externally, opt in reading mismatches, click Bulk Delete.
+bulk_dialog.side.setCurrentIndex(0)
+bulk_dialog.review_options['reading-mismatch'].setChecked(True)
+assert bulk_dialog.targets() == {303, 304}
+del bulk_col.notes[303]
+del bulk_col.notes[304]
+prompts_before = len(prompts)
+messages_before = len(messages)
+bulk_dialog.delete_button.click()
+assert len(prompts) == prompts_before, 'All-stale bulk delete must not prompt to delete 0 notes'
+assert len(messages) == messages_before + 1 and '2 notes were already deleted' in messages[-1][0], messages[-1]
+assert not bulk_dialog.groups
+assert bulk_dialog.detail_title.text() == 'All duplicates from this scan have been resolved.'
+messages.clear()
+bulk_dialog.close()
+result_module.askUser = orig_ask
+browser.editor = None
+col = saved_col
+mw.col = saved_col
 assert not messages, messages
 second.close()
 results.close()

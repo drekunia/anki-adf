@@ -224,3 +224,33 @@ def group_matches(matches):
                 if match[f"{side}_{attr}"]:
                     note[attr].add(match[f"{side}_{attr}"])
     return list(groups.values())
+
+
+def recompute_overlap(matches, metadata, overlap):
+    """Recompute per-source matched note counts and percentages from remaining matches."""
+    affected = {nid for match in matches for nid in (match["left_note_id"], match["right_note_id"])}
+    updated = []
+    for index, stat in enumerate(overlap):
+        matched = sum(index in metadata.get(nid, {}).get("sources", ()) for nid in affected)
+        notes = stat.get("notes", 0)
+        percent = 100 * matched / notes if notes else 0.0
+        updated.append(dict(stat, matched=matched, percent=percent))
+    return updated
+
+
+def prune_deleted_notes(result, deleted_ids):
+    """Return a copy of a Result snapshot with deleted notes and their matches pruned."""
+    deleted = set(deleted_ids)
+    matches = [
+        match for match in result.get("matches", [])
+        if match["left_note_id"] not in deleted and match["right_note_id"] not in deleted
+    ]
+    metadata = {nid: meta for nid, meta in result.get("metadata", {}).items() if nid not in deleted}
+    overlap = recompute_overlap(matches, metadata, result.get("overlap", []))
+    return dict(result, matches=matches, metadata=metadata, overlap=overlap)
+
+
+def groups_losing_all_notes(groups, candidate_ids):
+    """Count groups whose every participating note would be deleted."""
+    deleted = set(candidate_ids)
+    return sum(1 for group in groups if group["notes"] and all(nid in deleted for nid in group["notes"]))

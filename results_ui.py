@@ -10,7 +10,8 @@ from aqt.qt import (QCheckBox, QComboBox, QCompleter, QDialog, QFileDialog, QGro
                     QTextBrowser, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget, Qt)
 from aqt.utils import askUser, qconnect, showInfo, showWarning, tooltip
 from .deck_move import execute_deck_move, normal_decks, plan_deck_move
-from .duplicate_core import group_matches, normalize, save_report, tag_targets
+from .duplicate_core import (group_matches, groups_losing_all_notes, normalize,
+                             prune_deleted_notes, save_report, tag_targets)
 from .browser_window import browser_window, prepare_dialog, save_dialog_state, show_dialog, track_normal_size
 from .ignore_state import extract_checked_pairs, partition_restored_pairs
 from .preferences import ignore_state, settings, save_settings
@@ -18,6 +19,11 @@ from .tag_logic import (TagStateFilter, canonicalize_tags, group_matches_tag_sta
                         merge_note_tags, note_matches_tag_state, partition_tag_status)
 from .tag_picker import TagPicker
 from .window_fit import scale_split
+
+try:
+    from anki.errors import NotFoundError
+except ImportError:
+    NotFoundError = KeyError
 
 STATUS = {'match': 'Exact text match', 'normalized-match': 'Normalized match',
           'reading-mismatch': 'Reading mismatch', 'spelling-mismatch': 'Spelling mismatch',
@@ -27,8 +33,8 @@ ROLE = Qt.ItemDataRole.UserRole
 _open_results = set()
 
 
-def _count(n, noun):
-    return f"{n:,} {noun}{'' if n == 1 else 's'}"
+def _plural(count, singular, plural=None):
+    return f"{count:,} {singular if count == 1 else (plural or singular + 's')}"
 
 
 def added(nid):
@@ -53,10 +59,21 @@ class ResultItem(QTreeWidgetItem):
 
 
 class ResultsTree(QTreeWidget):
+    def __init__(self, parent=None, on_delete=None):
+        super().__init__(parent)
+        self.on_delete = on_delete
+
     def mousePressEvent(self, event):
         item = self.itemAt(event.position().toPoint())
         self.pressed_state = (item, item.checkState(0)) if item else None
         super().mousePressEvent(event)
+
+    def keyPressEvent(self, event):
+        if self.on_delete and event.key() == Qt.Key.Key_Delete:
+            self.on_delete()
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
 
 class ResultsDialog(QDialog):
@@ -91,7 +108,7 @@ class ResultsDialog(QDialog):
         self.stats.setWordWrap(True)
         layout.addWidget(self.stats)
         hint = QLabel('Click a group or note to show it in Browse. Checking a group selects its notes. '
-                      'Details, decks and tags are a scan snapshot; rerun after edits.', self)
+                      'Details, decks and tags are a scan snapshot; deletions support Anki Undo, and rerunning refreshes after edits or Undo.', self)
         hint.setWordWrap(True)
         layout.addWidget(hint)
         line = QHBoxLayout()
@@ -148,28 +165,37 @@ class ResultsDialog(QDialog):
         self.detail_title.setTextFormat(Qt.TextFormat.PlainText)
         self.detail_title.setWordWrap(True)
         detail_layout.addWidget(self.detail_title)
-        self.notes = ResultsTree(self)
+        self.notes = ResultsTree(self, on_delete=self.delete_selected_note)
         self.notes.setHeaderLabels(['Note ID', 'Note type', 'Decks', 'Field', 'Spelling', 'Reading', 'Added'])
         self.notes.setAlternatingRowColors(True)
         self.notes.setMaximumHeight(110)
+        self.notes.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         detail_layout.addWidget(self.notes)
         self.compare = QSplitter(Qt.Orientation.Horizontal, self)
-        self.note_choices, self.note_views = [], []
+        self.note_choices, self.note_views, self.note_delete_buttons = [], [], []
         for side in ('Left note', 'Right note'):
             panel = QWidget(self)
             side_layout = QVBoxLayout(panel)
             side_layout.setContentsMargins(0, 0, 0, 0)
+            header = QHBoxLayout()
             selector = QComboBox(self)
             selector.setToolTip(side + ': choose any note from the group')
+            delete_btn = QPushButton('Delete note…', panel)
+            delete_btn.setToolTip(f'Delete the note currently shown in {side} (undoable in Anki).')
+            delete_btn.setEnabled(False)
+            header.addWidget(selector, 1)
+            header.addWidget(delete_btn)
             viewer = QTextBrowser(self)
             viewer.setOpenExternalLinks(False)
             viewer.setOpenLinks(False)
-            side_layout.addWidget(selector)
+            side_layout.addLayout(header)
             side_layout.addWidget(viewer, 1)
             self.note_choices.append(selector)
             self.note_views.append(viewer)
+            self.note_delete_buttons.append(delete_btn)
             self.compare.addWidget(panel)
             qconnect(selector.currentIndexChanged, self.render_details)
+            qconnect(delete_btn.clicked, lambda _=False, s=selector: self.delete_choice_note(s))
         detail_layout.addWidget(self.compare, 2)
         self.splitter.addWidget(detail)
         self._apply_split(self.width())
@@ -236,9 +262,14 @@ class ResultsDialog(QDialog):
         line.addWidget(self.deck, 1)
         line.addWidget(self.move_button)
         bulk_layout.addLayout(line)
+        line = QHBoxLayout()
         self.checked_label = QLabel(self)
         self.checked_label.setWordWrap(True)
-        bulk_layout.addWidget(self.checked_label)
+        self.delete_button = QPushButton('Delete 0 notes…', self)
+        self.delete_button.setToolTip('Delete eligible target notes in visible checked groups (undoable in Anki).')
+        line.addWidget(self.checked_label, 1)
+        line.addWidget(self.delete_button)
+        bulk_layout.addLayout(line)
         layout.addWidget(bulk)
         line = QHBoxLayout()
         search_again = QPushButton('Search again…', self)
@@ -256,6 +287,7 @@ class ResultsDialog(QDialog):
         qconnect(self.tree.itemChanged, self.group_checked)
         qconnect(self.notes.itemClicked, self.note_clicked)
         qconnect(self.notes.itemChanged, self.note_checked)
+        qconnect(self.notes.customContextMenuRequested, self.notes_context_menu)
         for control, signal in [(self.search, 'textChanged'), (self.status, 'currentIndexChanged'),
                                 (self.types, 'currentIndexChanged'), (self.tags, 'currentIndexChanged'),
                                 (self.minimum, 'valueChanged')]:
@@ -275,6 +307,7 @@ class ResultsDialog(QDialog):
         qconnect(search_again.clicked, self.search_again)
         qconnect(self.tag_button.clicked, self.tag_notes)
         qconnect(self.move_button.clicked, self.move_notes)
+        qconnect(self.delete_button.clicked, self.bulk_delete_notes)
         qconnect(close.clicked, self.close)
         qconnect(self.finished, self._on_finished)
         _open_results.add(self)
@@ -283,6 +316,56 @@ class ResultsDialog(QDialog):
         self.refresh_collection_tags()
         self._apply_ignore_state()
         self.populate()
+
+    def _clear_details(self, title):
+        self.current_group = None
+        self.notes.clear()
+        self.detail_title.setText(title)
+        for viewer in self.note_views: viewer.clear()
+        for selector in self.note_choices: selector.clear()
+        for button in self.note_delete_buttons: button.setEnabled(False)
+
+    def _sync_review_options(self, reset=False):
+        statuses = {match['status'] for match in self.result['matches']}
+        for status, box in self.review_options.items():
+            available = status in statuses
+            box.setEnabled(available)
+            if reset or not available:
+                box.setChecked(False)
+
+    def _capture_view_state(self):
+        visible_order = [
+            self.groups[self.tree.topLevelItem(i).data(0, ROLE)]['value']
+            for i in range(self.tree.topLevelItemCount())
+            if not self.tree.topLevelItem(i).isHidden()
+        ]
+        current_value, current_pos = None, None
+        if self.current_group is not None and self.current_group < len(self.groups):
+            current_value = self.groups[self.current_group]['value']
+            if current_value in visible_order:
+                current_pos = visible_order.index(current_value)
+        checked_by_value = {
+            self.groups[idx]['value']: set(nids)
+            for idx, nids in self.checked.items() if nids and idx < len(self.groups)
+        }
+        return {'visible_order': visible_order, 'current_value': current_value,
+                'current_pos': current_pos, 'checked_by_value': checked_by_value}
+
+    def _pick_focus_item(self, visible_items, state):
+        if state is None:
+            return visible_items[0]
+        by_value = {self.groups[item.data(0, ROLE)]['value']: item for item in visible_items}
+        if state['current_value'] in by_value:
+            return by_value[state['current_value']]
+        pos = state['current_pos']
+        if pos is not None:
+            for value in state['visible_order'][pos + 1:]:
+                if value in by_value:
+                    return by_value[value]
+            for value in reversed(state['visible_order'][:pos]):
+                if value in by_value:
+                    return by_value[value]
+        return visible_items[0]
 
     def _extract_base_statistics(self, result):
         stats = result.get('statistics')
@@ -297,11 +380,19 @@ class ResultsDialog(QDialog):
         self.result['matches'] = active_matches
         if self.base_statistics:
             self.result['overlap'] = overlap
-        self.groups = group_matches(active_matches)
+
+    def _prune_deleted(self, deleted_ids):
+        deleted = set(deleted_ids)
+        self.raw_matches = [
+            match for match in self.raw_matches
+            if match['left_note_id'] not in deleted and match['right_note_id'] not in deleted
+        ]
+        self.result = prune_deleted_notes(self.result, deleted)
 
     def _on_ignore_state_changed(self):
+        had_groups = bool(self.groups)
         self._apply_ignore_state()
-        self.populate()
+        self.populate(preserve=had_groups)
 
     def _update_ignore_controls(self):
         session_count = ignore_state.session_count()
@@ -309,11 +400,13 @@ class ResultsDialog(QDialog):
         self.clear_session_action.setText(f'Clear session ignores ({session_count:,})')
         self.clear_session_action.setEnabled(session_count > 0)
 
-    def populate(self):
+    def populate(self, preserve=False):
+        state = self._capture_view_state() if preserve else None
+        checked_by_value = state['checked_by_value'] if state else {}
         self.updating = True
+        self.groups = group_matches(self.result['matches'])
         self.tree.clear()
         self.items, self.checked, self.current_group = [], {}, None
-        metadata = self.result.get('metadata', {})
         for index, group in enumerate(self.groups):
             item = ResultItem(self.tree, [group['value'], str(len(group['notes'])),
                 ', '.join(STATUS[s] for s in sorted(group['statuses'])),
@@ -322,7 +415,13 @@ class ResultsDialog(QDialog):
             item.setData(1, ROLE, len(group['notes']))
             item.setData(4, ROLE, max(group['notes']))
             item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
-            item.setCheckState(0, Qt.CheckState.Unchecked)
+            kept = checked_by_value.get(group['value'], set()) & set(group['notes']) if preserve else set()
+            if kept:
+                self.checked[index] = kept
+                check_state = Qt.CheckState.Checked if len(kept) == len(group['notes']) else Qt.CheckState.PartiallyChecked
+            else:
+                check_state = Qt.CheckState.Unchecked
+            item.setCheckState(0, check_state)
             item.setToolTip(0, group['value'])
             for column in range(1, 5):
                 item.setToolTip(column, item.text(column))
@@ -336,24 +435,25 @@ class ResultsDialog(QDialog):
         if session_count:
             summary += f" · {session_count:,} session-ignored"
         self.summary.setText(summary)
-        statuses = {match['status'] for match in self.result['matches']}
-        for status, box in self.review_options.items():
-            box.setEnabled(status in statuses)
-            if status not in statuses and box.isChecked():
-                box.setChecked(False)
         self._update_ignore_controls()
         overlap = self.result.get('overlap', [])
         self.stats.setText('Source overlap: ' + ' · '.join(f"{i+1}: {stat['matched']:,}/{stat['notes']:,} notes ({stat['percent']:.1f}%)" for i, stat in enumerate(overlap)) if overlap else '')
         if self.result.get('config', {}).get('warning_preset'):
             self.stats.setText('Mining preset: ' + self.result['config']['warning_preset'] + ' · ' + self.stats.text())
-        if not self.groups:
-            self.notes.clear()
-            self.detail_title.setText('No duplicates found in this scan. Try a broader scope or different fields.')
-            for viewer in self.note_views: viewer.clear()
-            for selector in self.note_choices: selector.clear()
+        self._sync_review_options(reset=False)
         self.updating = False
         self.filter()
-        if self.items: self.tree.setCurrentItem(self.items[0])
+        if not self.groups:
+            self._clear_details('All duplicates from this scan have been resolved.' if preserve else 'No duplicates found in this scan. Try a broader scope or different fields.')
+            return
+        visible_items = [self.tree.topLevelItem(i) for i in range(self.tree.topLevelItemCount()) if not self.tree.topLevelItem(i).isHidden()]
+        if not visible_items:
+            self._clear_details('Select a duplicate group to inspect its notes.')
+            return
+        target = self._pick_focus_item(visible_items, state)
+        self.tree.setCurrentItem(target)
+        if self.current_group != target.data(0, ROLE):
+            self.group_changed(target, None)
 
     def search_again(self):
         from . import _open_from_browser
@@ -380,8 +480,7 @@ class ResultsDialog(QDialog):
         for i, source in enumerate(result.get('config', {}).get('sources', [])):
             label = f"Source {chr(65 + i)}" if result.get('config', {}).get('mode') == 'cross' else f"Field {i + 1}"
             self.side.addItem(f"{label}: {source.get('model') or 'Any type'} → {source['field']}", i)
-        for box in self.review_options.values():
-            box.setChecked(False)
+        self._sync_review_options(reset=True)
         self.export_status.hide()
         self.refresh_decks(preserve_text=False)
         self.populate()
@@ -424,8 +523,9 @@ class ResultsDialog(QDialog):
         self.render_details()
 
     def render_details(self, *_):
-        for selector, viewer in zip(self.note_choices, self.note_views):
+        for selector, viewer, button in zip(self.note_choices, self.note_views, self.note_delete_buttons):
             nid = selector.currentData()
+            button.setEnabled(nid is not None)
             if nid is None:
                 viewer.clear()
                 continue
@@ -564,6 +664,8 @@ class ResultsDialog(QDialog):
         self.tag_button.setText(f'Tag {len(ids):,} notes')
         self.move_button.setText(f'Move {len(ids):,} notes')
         self.move_button.setEnabled(bool(ids) and bool(self.deck.currentText().strip()))
+        self.delete_button.setText(f"Delete {_plural(len(ids), 'note')}…")
+        self.delete_button.setEnabled(bool(ids))
         if not parsed.is_valid:
             bad = ', '.join(f'"{t}"' for t in parsed.invalid_tags)
             self.checked_label.setText(f'{groups:,} groups selected · {checked:,} notes checked · Invalid tag: {bad} (empty :: segment)')
@@ -589,13 +691,19 @@ class ResultsDialog(QDialog):
     def open_group(self, index):
         if index is not None: self.open_ids(sorted(self.groups[index]['notes']))
 
+    def _after_browser_saved(self, callback):
+        browser = self.parentWidget()
+        if browser is not None and getattr(browser, 'editor', None) is not None:
+            browser.editor.call_after_note_saved(callback)
+        else:
+            callback()
+
     def open_ids(self, ids):
         browser = self.parentWidget()
         def show_notes():
             browser.search_for('nid:' + ','.join(map(str, ids)))
             browser_window(browser)
-        if browser.editor is not None: browser.editor.call_after_note_saved(show_notes)
-        else: show_notes()
+        self._after_browser_saved(show_notes)
 
     def ignore_selected_for_session(self):
         pairs = extract_checked_pairs(self.checked_groups())
@@ -699,6 +807,86 @@ class ResultsDialog(QDialog):
         QueryOp(parent=self, op=read_live, success=confirm).failure(
             lambda exc: showWarning(f'Could not read current note tags:\n{exc}')).run_in_background()
 
+    def delete_choice_note(self, selector):
+        nid = selector.currentData()
+        if nid is not None:
+            self.delete_notes([nid])
+
+    def delete_selected_note(self):
+        item = self.notes.currentItem()
+        if item is not None:
+            self.delete_notes([item.data(0, ROLE)])
+
+    def notes_context_menu(self, pos):
+        item = self.notes.itemAt(pos)
+        if item is None:
+            return
+        nid = item.data(0, ROLE)
+        menu = QMenu(self.notes)
+        action = menu.addAction('Delete note…')
+        qconnect(action.triggered, lambda _=False, target=nid: self.delete_notes([target]))
+        menu.exec(self.notes.viewport().mapToGlobal(pos))
+
+    def bulk_delete_notes(self):
+        ids = sorted(self.targets())
+        if ids:
+            self.delete_notes(ids, bulk=True)
+
+    def delete_notes(self, ids, *, bulk=False):
+        requested = sorted({nid for nid in ids if nid is not None})
+        if not requested:
+            return
+        def start():
+            def inspect(col):
+                live, missing = [], []
+                cards_count, reviewed_count = 0, 0
+                for nid in requested:
+                    try:
+                        note = col.get_note(nid)
+                    except (NotFoundError, KeyError):
+                        missing.append(nid)
+                        continue
+                    cards = note.cards()
+                    live.append(nid)
+                    cards_count += len(cards)
+                    reviewed_count += sum(1 for card in cards if getattr(card, 'reps', 0) > 0)
+                return {'live': live, 'missing': missing, 'cards': cards_count, 'reviewed': reviewed_count}
+
+            def confirm(info):
+                live, missing = info['live'], info['missing']
+                full_groups = 0
+                if bulk and live:
+                    full_groups = (
+                        groups_losing_all_notes(self.groups, set(live) | set(missing))
+                        - groups_losing_all_notes(self.groups, missing)
+                    )
+                if missing:
+                    self._prune_deleted(missing)
+                    self.populate(preserve=True)
+                    if not live:
+                        showInfo(f"{_plural(len(missing), 'note was', 'notes were')} already deleted in Anki. Removed from these results.", parent=self)
+                        return
+                live_count, card_count, reviewed_count = len(live), info['cards'], info['reviewed']
+                lines = [f"Delete {_plural(live_count, 'note')} ({_plural(card_count, 'card')}, {reviewed_count:,} with review history)?"]
+                if missing:
+                    lines.append(f"{_plural(len(missing), 'note was', 'notes were')} already deleted and removed from these results.")
+                if full_groups:
+                    lines.append(f"Warning: this will delete ALL copies in {_plural(full_groups, 'group')}, leaving 0 notes for those values.")
+                lines.append('All cards and review history for deleted notes will be removed. Undo is available in Anki.')
+                if not askUser('\n'.join(lines), parent=self, defaultno=True):
+                    return
+                def success(_):
+                    self._prune_deleted(live)
+                    self.populate(preserve=True)
+                    tooltip(f"Deleted {_plural(live_count, 'note')}.", parent=self)
+                CollectionOp(parent=self, op=lambda col: col.remove_notes(live)).success(success).failure(
+                    lambda exc: showWarning(f'Could not delete notes:\n{exc}', parent=self)).run_in_background()
+
+            QueryOp(parent=self, op=inspect, success=confirm).failure(
+                lambda exc: showWarning(f'Could not inspect target notes:\n{exc}', parent=self)).run_in_background()
+
+        self._after_browser_saved(start)
+
     def move_notes(self):
         ids, raw_deck = sorted(self.targets()), self.deck.currentText().strip()
         if not ids or not raw_deck:
@@ -713,26 +901,26 @@ class ResultsDialog(QDialog):
             deck_name = plan.deck_name
             if plan.status == 'noop':
                 if plan.already_in_deck_cards:
-                    lines = [f"All {_count(plan.already_in_deck_cards, 'card')} of the targeted notes are already in '{deck_name}'. Nothing to move."]
+                    lines = [f"All {_plural(plan.already_in_deck_cards, 'card')} of the targeted notes are already in '{deck_name}'. Nothing to move."]
                 else:
                     lines = ['The targeted notes have no cards to move.']
                 skipped = plan.skipped_deleted_notes
                 if skipped:
                     verb = 'no longer exists and was' if skipped == 1 else 'no longer exist and were'
-                    lines.append(f"{_count(skipped, 'targeted note')} {verb} skipped.")
+                    lines.append(f"{_plural(skipped, 'targeted note')} {verb} skipped.")
                 showInfo('\n'.join(lines), parent=self)
                 return
             cards_count = len(plan.card_ids)
             notes_count = len(plan.moving_note_ids)
-            lines = [f"Move {_count(cards_count, 'card')} (from {_count(notes_count, 'note')}) to '{deck_name}'?"]
+            lines = [f"Move {_plural(cards_count, 'card')} (from {_plural(notes_count, 'note')}) to '{deck_name}'?"]
             if plan.already_in_deck_cards:
-                lines.append(f"{_count(plan.already_in_deck_cards, 'card')} already in '{deck_name}' will be skipped.")
+                lines.append(f"{_plural(plan.already_in_deck_cards, 'card')} already in '{deck_name}' will be skipped.")
             if plan.filtered_deck_cards:
-                lines.append(f"{_count(plan.filtered_deck_cards, 'card')} will be removed from a filtered deck.")
+                lines.append(f"{_plural(plan.filtered_deck_cards, 'card')} will be removed from a filtered deck.")
             skipped = plan.skipped_deleted_notes
             if skipped:
                 verb = 'no longer exists' if skipped == 1 else 'no longer exist'
-                lines.append(f"{_count(skipped, 'targeted note')} {verb} and will be skipped.")
+                lines.append(f"{_plural(skipped, 'targeted note')} {verb} and will be skipped.")
             if plan.creates_deck:
                 lines.append(f"Deck '{deck_name}' does not exist yet and will be created.")
             lines.append("All sibling cards of each targeted note will move together. Undo is available in Anki.")
@@ -747,7 +935,7 @@ class ResultsDialog(QDialog):
                 self.refresh_notes_decks()
                 self.filter()
                 self.render_details()
-                tooltip(f"Moved {_count(cards_count, 'card')} (from {_count(notes_count, 'note')}) to '{final_deck}'.", parent=self)
+                tooltip(f"Moved {_plural(cards_count, 'card')} (from {_plural(notes_count, 'note')}) to '{final_deck}'.", parent=self)
             CollectionOp(parent=self, op=lambda col: execute_deck_move(col, plan)).success(success).failure(
                 lambda exc: showWarning(f'Could not move cards:\n{exc}', parent=self)).run_in_background()
         QueryOp(parent=self, op=lambda col: plan_deck_move(col, ids, raw_deck), success=confirm).failure(

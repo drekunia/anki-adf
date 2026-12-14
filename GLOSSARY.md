@@ -1,6 +1,6 @@
 # Advanced Duplicate Finder
 
-An Anki Desktop add-on that compares note fields across an Anki profile to find duplicate groups so users can inspect, bulk-tag, move, or intentionally suppress them safely.
+An Anki Desktop add-on that compares note fields across an Anki profile to detect duplicate or overlapping note fields so users can inspect grouped matches side by side and bulk-tag, move, ignore, or delete duplicates safely.
 
 ## Language
 
@@ -21,15 +21,31 @@ _Avoid_: Filtered deck
 A dynamic Anki deck that temporarily borrows **Cards** from their home **Deck** for study sessions; cannot be used as a move destination.
 _Avoid_: Dynamic deck, cram deck
 
+**Source**:
+A configured scope (optional note type, optional **Deck**, and field name) from which **Notes** are scanned for overlaps.
+_Avoid_: Rule, query, lane
+
+**Match**:
+A pairwise overlap between two distinct **Notes** whose scanned fields share a normalized value, classified as an exact match, normalized match, or review mismatch.
+_Avoid_: Pair, collision, hit
+
 **Duplicate Group**:
-A set of **Notes** in a scan result that share the same normalized field value.
-_Avoid_: Match (when referring to the entire group rather than a pair)
+The set of all **Matches** in a scan result sharing the same normalized field value, together with their participating **Notes**.
+_Avoid_: Cluster, bucket, duplicate set, Match (when referring to the entire group rather than a pair)
+
+**Resolved group**:
+A **Duplicate Group** whose remaining **Notes** no longer form any **Match**—for example after deleting a note or ignoring an overlap—and which is pruned from the **Result snapshot**.
+_Avoid_: Empty group, cleared group
+
+**Result snapshot**:
+The frozen output of a scan presented in the results view; explicit in-view actions (tagging, moving, ignoring, deleting) update it in place, while external collection edits or Anki Undo do not.
+_Avoid_: Live results, search view
 
 **Result Filter**:
 A live filter in the Results window that narrows which **Duplicate Groups** are visible and eligible for bulk actions.
 _Avoid_: Scan scope, setup filter
 
-### Bulk Tagging
+### Bulk Tagging & Actions
 
 **Effective Tags**:
 The set of tags a bulk-tagging action applies to **Target Notes** — either the user's chosen tags, or the **Default Tag** when the tag input is empty.
@@ -48,22 +64,22 @@ A tag entered by the user that does not yet exist in the Anki collection and is 
 _Avoid_: Custom tag, ad-hoc tag
 
 **Target Notes**:
-Checked notes in visible duplicate groups that pass the active match-status, source, and tag-state filters and will receive the **Effective Tags**.
-_Avoid_: Selected notes
+Checked **Notes** in visible **Duplicate Groups** that pass the active **Result Filters**, target **Source**, and review-mismatch options, making them eligible for bulk actions (tagging, moving, deleting).
+_Avoid_: Selected notes, checked note
 
 **Already Tagged**:
-A note that already carries every tag in the **Effective Tags**, so applying the bulk action adds nothing to it.
+A **Note** that already carries every tag in the **Effective Tags**, so applying the bulk tagging action adds nothing to it.
 _Avoid_: Tagged, partially tagged
 
 **Missing Tags**:
-A note that lacks at least one tag in the **Effective Tags**, so applying the bulk action will add one or more tags to it.
+A **Note** that lacks at least one tag in the **Effective Tags**, so applying the bulk tagging action will add one or more tags to it.
 _Avoid_: Untagged
 
 ### Ignoring Overlaps
 
 **Note-pair overlap**:
-Two distinct notes in an Anki profile that share a normalized field value, identified symmetrically as a pair regardless of which fields or values match.
-_Avoid_: duplicate pair, collision
+Two distinct **Notes** in an Anki profile that share a normalized field value, identified symmetrically as a pair regardless of which fields or values match.
+_Avoid_: duplicate pair, collision, whitelisted pair, muted match, exception
 
 **Profile session**:
 The active period while an Anki profile remains open, ending when the profile closes, switches, or Anki restarts.

@@ -7,7 +7,7 @@ import unittest
 import tempfile
 import csv
 from threading import Event
-from duplicate_core import analyze, group_matches, normalize, ScanCancelled, tag_targets, save_report
+from duplicate_core import analyze, group_matches, groups_losing_all_notes, normalize, prune_deleted_notes, ScanCancelled, tag_targets, save_report
 from ignore_state import IgnoreState
 
 # Load the service under a test-only package without executing the Anki UI entrypoint.
@@ -27,15 +27,16 @@ live_service = importlib.util.module_from_spec(live_spec)
 live_spec.loader.exec_module(live_service)
 
 class Note:
-    def __init__(self, nid, fields, model, did):
+    def __init__(self, nid, fields, model, did, card_reps=None):
         self.id, self.fields, self.model, self.did = nid, fields, model, did
         self.tags = []
+        self.card_reps = list(card_reps) if card_reps is not None else [0]
     def note_type(self):
         return {'name': self.model}
     def items(self):
         return self.fields.items()
     def cards(self):
-        return [types.SimpleNamespace(did=self.did)]
+        return [types.SimpleNamespace(did=self.did, reps=reps) for reps in self.card_reps]
 
 class Collection:
     def __init__(self):
@@ -60,6 +61,9 @@ class Collection:
             notes = [n for n in notes if n.id == wanted]
         return [n.id for n in notes]
     def get_note(self, nid): return self.notes[nid]
+    def remove_notes(self, ids):
+        for nid in ids:
+            self.notes.pop(nid, None)
 
 
 def config(operation='collection', mode='cross'):
@@ -312,6 +316,77 @@ class NewBehaviorTests(unittest.TestCase):
         self.assertEqual([(m['left_note_id'], m['right_note_id']) for m in result['matches']], [(1, 2)])
         self.assertEqual(result['overlap'][0]['notes'], 1)
         self.assertEqual(result['overlap'][1]['notes'], 2)
+
+
+class SnapshotPruningTests(unittest.TestCase):
+    def test_prune_two_note_group_resolves_group_and_updates_overlap(self):
+        result = service.scan_collection(Collection(), config('within'), [1, 3])
+        original_matches = list(result['matches'])
+        pruned = prune_deleted_notes(result, [3])
+        self.assertEqual(pruned['matches'], [])
+        self.assertEqual(group_matches(pruned['matches']), [])
+        self.assertNotIn(3, pruned['metadata'])
+        self.assertIn(1, pruned['metadata'])
+        self.assertEqual(pruned['overlap'][0]['matched'], 0)
+        self.assertEqual(pruned['overlap'][0]['percent'], 0.0)
+        self.assertEqual(pruned['overlap'][1]['matched'], 0)
+        # Input result is not mutated.
+        self.assertEqual(result['matches'], original_matches)
+        self.assertIn(3, result['metadata'])
+
+    def test_prune_three_plus_group_keeps_remaining_matches_and_statuses(self):
+        result = service.scan_collection(Collection(), config(mode='all'))
+        # Note 2 has reading 'b' (reading-mismatch); deleting 2 leaves 1, 3, 4 with exact matches only.
+        pruned = prune_deleted_notes(result, [2])
+        groups = group_matches(pruned['matches'])
+        self.assertEqual(len(groups), 1)
+        self.assertEqual(set(groups[0]['notes']), {1, 3, 4})
+        self.assertEqual(groups[0]['statuses'], {'match'})
+        self.assertNotIn(2, pruned['metadata'])
+        self.assertEqual(pruned['overlap'][0]['matched'], 1)
+        self.assertEqual(pruned['overlap'][1]['matched'], 2)
+
+    def test_prune_cross_source_pivot_resolves_group_even_with_two_other_notes(self):
+        # Cross mode: note 1 (Source A) vs notes 3, 4 (Source B). Deleting 1 removes all cross matches.
+        col = Collection()
+        del col.notes[2]
+        result = service.scan_collection(col, config(mode='cross'))
+        self.assertEqual(len(result['matches']), 2)
+        pruned = prune_deleted_notes(result, [1])
+        self.assertEqual(pruned['matches'], [])
+        self.assertEqual(group_matches(pruned['matches']), [])
+
+    def _multi_group_scan(self):
+        col = Collection()
+        col.notes = {
+            1: Note(1, {'Expression': 'alpha', 'ExpressionReading': 'beta'}, 'Kiku', 1),
+            2: Note(2, {'Expression': 'alpha', 'ExpressionReading': 'other'}, 'Kiku', 1),
+            3: Note(3, {'Expression': 'gamma', 'ExpressionReading': 'beta'}, 'Kiku', 1),
+            4: Note(4, {'Expression': 'gamma', 'ExpressionReading': 'beta'}, 'Kiku', 1),
+        }
+        cfg = {'operation': 'collection', 'mode': 'all', 'sources': [
+            {'model': 'Kiku', 'field': 'Expression', 'deck': None},
+            {'model': 'Kiku', 'field': 'ExpressionReading', 'deck': None},
+        ]}
+        return service.scan_collection(col, cfg)
+
+    def test_prune_note_in_multiple_groups_updates_every_affected_group(self):
+        result = self._multi_group_scan()
+        groups_before = {g['value']: set(g['notes']) for g in group_matches(result['matches'])}
+        self.assertEqual(groups_before, {'alpha': {1, 2}, 'beta': {1, 3, 4}, 'gamma': {3, 4}})
+        pruned = prune_deleted_notes(result, [1])
+        groups_after = {g['value']: set(g['notes']) for g in group_matches(pruned['matches'])}
+        # 'alpha' resolves; 'beta' shrinks to {3, 4}; 'gamma' stays {3, 4}.
+        self.assertEqual(groups_after, {'beta': {3, 4}, 'gamma': {3, 4}})
+
+    def test_groups_losing_all_notes_counts_only_fully_deleted_groups(self):
+        groups = group_matches(self._multi_group_scan()['matches'])
+        # Groups: alpha={1, 2}, beta={1, 3, 4}, gamma={3, 4}
+        self.assertEqual(groups_losing_all_notes(groups, [1]), 0)
+        self.assertEqual(groups_losing_all_notes(groups, [1, 2]), 1)  # alpha only
+        self.assertEqual(groups_losing_all_notes(groups, [3, 4]), 1)  # gamma only (beta keeps 1)
+        self.assertEqual(groups_losing_all_notes(groups, [1, 3, 4]), 2)  # beta and gamma
+        self.assertEqual(groups_losing_all_notes(groups, [1, 2, 3, 4]), 3)  # all three
 
 
 if __name__ == '__main__': unittest.main()

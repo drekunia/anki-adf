@@ -10,12 +10,12 @@ public class AnkiPythonHost {
   string[] candidates = new[] {
    Environment.GetEnvironmentVariable("ANKI_DIR"),
    @"C:\Program Files\Anki",
-   Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"Programs\Anki"),
+   Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "Anki"),
   };
   foreach (string dir in candidates) {
    if (!string.IsNullOrEmpty(dir) && File.Exists(Path.Combine(dir, "python313.dll"))) return dir;
   }
-  return @"C:\Program Files\Anki";
+  throw new DirectoryNotFoundException("Could not locate Anki's python313.dll; set ANKI_DIR.");
  }
  public static int Main(string[] args) {
   string ankiDir = FindAnkiDir();
