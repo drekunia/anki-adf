@@ -11,9 +11,8 @@ app.setFont(QtGui.QFont('Segoe UI', 9))
 root = Path.cwd()
 sys.path.insert(0, str(root))
 import test_scanning as fixture
+from test_deck_move import FakeDeckManager
 col = fixture.Collection()
-decks_map = {1: 'A', 2: 'B', 3: 'Duplicates', 4: 'Cram'}
-filtered_decks = {4}
 cards_by_id = {}
 for note in col.notes.values():
     note.tags = ['duplicate'] if note.id == 1 else []
@@ -26,27 +25,7 @@ for note in col.notes.values():
 col.models = types.SimpleNamespace(all=lambda: [
     {'name': 'Kiku', 'flds': [{'name': 'Expression'}, {'name': 'ExpressionReading'}]},
     {'name': 'Kaishi', 'flds': [{'name': 'Word'}, {'name': 'WordReading'}]}])
-def _all_names_and_ids(skip_empty_default=False, include_filtered=True):
-    return [types.SimpleNamespace(id=did, name=name) for did, name in decks_map.items() if include_filtered or did not in filtered_decks]
-def _id_for_name(name):
-    return next((did for did, existing in decks_map.items() if existing.casefold() == name.casefold()), None)
-def _is_filtered(did):
-    if isinstance(did, str): did = _id_for_name(did)
-    return did in filtered_decks
-def _deck_id(name, create=True):
-    existing = _id_for_name(name)
-    if existing is not None: return existing
-    if not create: return None
-    did = max(decks_map) + 1
-    decks_map[did] = name
-    return did
-col.decks = types.SimpleNamespace(
-    name=lambda did: decks_map[did],
-    all_names_and_ids=_all_names_and_ids,
-    id_for_name=_id_for_name,
-    is_filtered=_is_filtered,
-    id=_deck_id,
-)
+col.decks = FakeDeckManager({1: 'A', 2: 'B', 3: 'Duplicates', 4: 'Filtered'}, filtered={4})
 col.set_deck = lambda cids, did: [setattr(cards_by_id[cid], 'did', did) or setattr(cards_by_id[cid], 'odid', 0) for cid in cids]
 col.add_custom_undo_entry = lambda label: 1
 col.merge_undo_entries = lambda target: types.SimpleNamespace(card=True, deck=True)
@@ -203,18 +182,20 @@ assert notices[-1]['parent'] is results
 assert results.deck.currentText() == ''
 deck_items = [results.deck.itemText(i) for i in range(results.deck.count())]
 assert deck_items == ['A', 'B', 'Duplicates'], deck_items
-assert 'Cram' not in deck_items
+assert 'Filtered' not in deck_items
 assert not results.move_button.isEnabled()
 assert results.move_button.text() == 'Move 3 notes', results.move_button.text()
+results.deck.setEditText('Duplicates')
 results.tags.setCurrentIndex(2)
-assert results.move_button.text() == 'Move 0 notes', results.move_button.text()
+assert results.move_button.text() == 'Move 0 notes' and not results.move_button.isEnabled()
 results.tags.setCurrentIndex(0)
-assert results.move_button.text() == 'Move 3 notes', results.move_button.text()
+assert results.move_button.text() == 'Move 3 notes' and results.move_button.isEnabled()
+# Active deck text search updates automatically when moved notes leave that deck.
+results.search.setText('B')
+assert not results.items[0].isHidden()
 prompts = []
 orig_ask = result_module.askUser
 result_module.askUser = lambda text, **kwargs: (prompts.append(text), True)[1]
-results.deck.setEditText('Duplicates')
-assert results.move_button.isEnabled()
 results.move_notes()
 result_module.askUser = orig_ask
 assert prompts and '4 cards' in prompts[-1] and '3 notes' in prompts[-1] and 'Undo' in prompts[-1], prompts
@@ -222,6 +203,9 @@ assert all(c.did == 3 for nid in (1, 3, 4) for c in col.notes[nid].cards())
 assert results.result['metadata'][1]['decks'] == ['Duplicates']
 assert results.result['metadata'][3]['decks'] == ['Duplicates']
 assert results.result['metadata'][4]['decks'] == ['Duplicates']
+assert results.items[0].isHidden()
+results.search.clear()
+assert not results.items[0].isHidden()
 # Current group's Notes table Decks column and comparison pane updated in place, checkboxes kept.
 note_decks = {results.notes.topLevelItem(i).data(0, result_module.ROLE): results.notes.topLevelItem(i).text(2)
               for i in range(results.notes.topLevelItemCount())}
@@ -229,12 +213,6 @@ assert note_decks[1] == 'Duplicates' and note_decks[3] == 'Duplicates', note_dec
 assert 'Decks: Duplicates' in results.note_views[0].toPlainText()
 assert results.checked[0] == {1, 2, 3, 4}
 assert notices[-1]['parent'] is results
-# Active deck search filter reflects moved decks.
-results.search.setText('Duplicates')
-assert not results.items[0].isHidden()
-results.search.setText('B')
-assert results.items[0].isHidden()
-results.search.clear()
 # Ticket #8: Invalid/filtered deck warnings, new subdeck creation, and live deck-list sync.
 warnings = []
 orig_warn = result_module.showWarning
@@ -243,7 +221,7 @@ results.deck.setEditText('Archive::')
 assert results.move_button.isEnabled()
 results.move_notes()
 assert warnings and 'valid deck path' in warnings[-1].casefold(), warnings
-results.deck.setEditText('Cram')
+results.deck.setEditText('Filtered')
 assert results.move_button.isEnabled()
 results.move_notes()
 assert 'filtered deck' in warnings[-1].casefold(), warnings
@@ -256,10 +234,10 @@ results.move_notes()
 result_module.askUser = orig_ask
 assert prompts and 'will be created' in prompts[-1].casefold(), prompts
 deck_items = [results.deck.itemText(i) for i in range(results.deck.count())]
-assert 'Archive::Duplicates' in deck_items and 'Cram' not in deck_items, deck_items
+assert 'Archive::Duplicates' in deck_items and 'Filtered' not in deck_items, deck_items
 assert results.deck.currentText() == 'Archive::Duplicates'
 # External deck changes refresh open Results dropdowns while preserving typed text.
-decks_map[50] = 'ExternalDeck'
+col.decks.id('ExternalDeck')
 results.deck.setEditText('TypingInProgress')
 for hook in list(aqt.gui_hooks.operation_did_execute):
     hook(types.SimpleNamespace(note=False, card=False, deck=True, notetype=False), None)
@@ -322,6 +300,7 @@ addon.CheckerDialog = real_checker
 # Empty scans clear old notes, choices and detail panes without replacing the window.
 scanned = results.result
 empty = dict(scanned, matches=[], metadata={})
+results.deck.setEditText('ShouldClear')
 results.replace_result(empty)
 assert not results.groups and results.notes.topLevelItemCount() == 0
 assert all(choice.count() == 0 for choice in results.note_choices)

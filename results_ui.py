@@ -466,7 +466,7 @@ class ResultsDialog(QDialog):
         old = sum(tag in {t.casefold() for t in self.result.get('metadata', {}).get(nid, {}).get('tags', [])} for nid in ids)
         groups = len(self.checked_groups())
         checked = len({nid for _, selected in self.checked_groups() for nid in selected})
-        self.checked_label.setText(f'{groups:,} groups selected · {checked:,} notes checked · {len(ids):,} notes will be tagged ({len(ids)-old:,} new, {old:,} already tagged)')
+        self.checked_label.setText(f'{groups:,} groups selected · {checked:,} notes checked · {len(ids):,} targeted notes ({len(ids)-old:,} new for tag, {old:,} already tagged)')
         self.tag_button.setText(f'Tag {len(ids):,} notes')
         self.tag_button.setEnabled(bool(ids) and bool(tag) and not re.search(r'\s', tag))
         self.move_button.setText(f'Move {len(ids):,} notes')
@@ -551,49 +551,50 @@ class ResultsDialog(QDialog):
         if not ids or not raw_deck:
             return
         def confirm(plan):
-            if plan['status'] == 'invalid':
-                showWarning(plan['error'], parent=self)
+            if plan.status == 'invalid':
+                showWarning(plan.error, parent=self)
                 return
-            if plan['status'] == 'no_notes':
+            if plan.status == 'no_notes':
                 showInfo('Targeted notes no longer exist in Anki. Rerun the scan to refresh results.', parent=self)
                 return
-            deck_name = plan['deck_name']
-            if plan['status'] == 'noop':
-                if plan['already_in_deck_cards']:
-                    lines = [f"All {_count(plan['already_in_deck_cards'], 'card')} of the targeted notes are already in '{deck_name}'. Nothing to move."]
+            deck_name = plan.deck_name
+            if plan.status == 'noop':
+                if plan.already_in_deck_cards:
+                    lines = [f"All {_count(plan.already_in_deck_cards, 'card')} of the targeted notes are already in '{deck_name}'. Nothing to move."]
                 else:
                     lines = ['The targeted notes have no cards to move.']
-                skipped = plan['skipped_deleted_notes']
+                skipped = plan.skipped_deleted_notes
                 if skipped:
                     verb = 'no longer exists and was' if skipped == 1 else 'no longer exist and were'
                     lines.append(f"{_count(skipped, 'targeted note')} {verb} skipped.")
                 showInfo('\n'.join(lines), parent=self)
                 return
-            cards_count = len(plan['card_ids'])
-            notes_count = len(plan['moving_note_ids'])
+            cards_count = len(plan.card_ids)
+            notes_count = len(plan.moving_note_ids)
             lines = [f"Move {_count(cards_count, 'card')} (from {_count(notes_count, 'note')}) to '{deck_name}'?"]
-            if plan['already_in_deck_cards']:
-                lines.append(f"{_count(plan['already_in_deck_cards'], 'card')} already in '{deck_name}' will be skipped.")
-            if plan['filtered_deck_cards']:
-                lines.append(f"{_count(plan['filtered_deck_cards'], 'card')} will be removed from a filtered deck.")
-            skipped = plan['skipped_deleted_notes']
+            if plan.already_in_deck_cards:
+                lines.append(f"{_count(plan.already_in_deck_cards, 'card')} already in '{deck_name}' will be skipped.")
+            if plan.filtered_deck_cards:
+                lines.append(f"{_count(plan.filtered_deck_cards, 'card')} will be removed from a filtered deck.")
+            skipped = plan.skipped_deleted_notes
             if skipped:
                 verb = 'no longer exists' if skipped == 1 else 'no longer exist'
                 lines.append(f"{_count(skipped, 'targeted note')} {verb} and will be skipped.")
-            if plan['creates_deck']:
+            if plan.creates_deck:
                 lines.append(f"Deck '{deck_name}' does not exist yet and will be created.")
             lines.append("All sibling cards of each targeted note will move together. Undo is available in Anki.")
             if not askUser('\n'.join(lines), parent=self):
                 return
             def success(_):
-                for nid in plan['moving_note_ids']:
-                    self.result['metadata'][nid]['decks'] = [deck_name]
-                if plan['creates_deck']:
+                final_deck = plan.deck_name
+                for nid in plan.moving_note_ids:
+                    self.result['metadata'][nid]['decks'] = [final_deck]
+                if plan.creates_deck:
                     self.refresh_decks(preserve_text=True)
                 self.refresh_notes_decks()
                 self.filter()
                 self.render_details()
-                tooltip(f"Moved {_count(cards_count, 'card')} (from {_count(notes_count, 'note')}) to '{deck_name}'.", parent=self)
+                tooltip(f"Moved {_count(cards_count, 'card')} (from {_count(notes_count, 'note')}) to '{final_deck}'.", parent=self)
             CollectionOp(parent=self, op=lambda col: execute_deck_move(col, plan)).success(success).failure(
                 lambda exc: showWarning(f'Could not move cards:\n{exc}', parent=self)).run_in_background()
         QueryOp(parent=self, op=lambda col: plan_deck_move(col, ids, raw_deck), success=confirm).failure(

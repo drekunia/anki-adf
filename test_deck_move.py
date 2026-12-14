@@ -45,8 +45,6 @@ class FakeDeckManager:
         return None
 
     def is_filtered(self, did):
-        if isinstance(did, str):
-            did = self.id_for_name(did)
         return did in self._filtered
 
     def id(self, name, create=True):
@@ -55,6 +53,11 @@ class FakeDeckManager:
             return existing
         if not create:
             return None
+        parts = name.split('::')
+        if len(parts) > 1:
+            parent_id = self.id_for_name('::'.join(parts[:-1]))
+            if parent_id is not None:
+                name = self._decks[parent_id] + '::' + parts[-1]
         did = self._next_id
         self._next_id += 1
         self._decks[did] = name
@@ -98,7 +101,7 @@ class FakeCollection:
 class DeckMoveCoreTests(unittest.TestCase):
     def test_normal_decks_sorts_case_insensitively_and_excludes_filtered(self):
         col = FakeCollection(
-            decks={1: 'zeta', 2: 'Alpha', 3: 'Cram', 4: 'beta'},
+            decks={1: 'zeta', 2: 'Alpha', 3: 'Filtered', 4: 'beta'},
             filtered={3},
         )
         self.assertEqual(deck_move.normal_decks(col), ['Alpha', 'beta', 'zeta'])
@@ -112,11 +115,11 @@ class DeckMoveCoreTests(unittest.TestCase):
             decks={1: 'A', 2: 'B', 3: 'Duplicates'},
         )
         plan = deck_move.plan_deck_move(col, [10, 20], 'duplicates')
-        self.assertEqual(plan['status'], 'ready')
-        self.assertEqual(plan['deck_name'], 'Duplicates')
-        self.assertFalse(plan['creates_deck'])
-        self.assertEqual(plan['card_ids'], [101, 102, 201])
-        self.assertEqual(plan['moving_note_ids'], [10, 20])
+        self.assertEqual(plan.status, 'ready')
+        self.assertEqual(plan.deck_name, 'Duplicates')
+        self.assertFalse(plan.creates_deck)
+        self.assertEqual(plan.card_ids, [101, 102, 201])
+        self.assertEqual(plan.moving_note_ids, [10, 20])
 
         deck_move.execute_deck_move(col, plan)
         self.assertEqual(col.set_deck_calls, [([101, 102, 201], 3)])
@@ -127,34 +130,36 @@ class DeckMoveCoreTests(unittest.TestCase):
         col = FakeCollection(notes={10: FakeNote(10, [FakeCard(101, 1)])})
         for bad in ('', '   ', '::Sub', 'Deck::', 'A::::B', 'A:: ::B'):
             plan = deck_move.plan_deck_move(col, [10], bad)
-            self.assertEqual(plan['status'], 'invalid', bad)
-            self.assertTrue(plan['error'], bad)
+            self.assertEqual(plan.status, 'invalid', bad)
+            self.assertTrue(plan.error, bad)
+            self.assertIsNone(deck_move.execute_deck_move(col, plan))
 
     def test_filtered_deck_and_filtered_ancestor_are_rejected(self):
         col = FakeCollection(
             notes={10: FakeNote(10, [FakeCard(101, 1)])},
-            decks={1: 'A', 4: 'Cram'},
+            decks={1: 'A', 4: 'Filtered'},
             filtered={4},
         )
-        for bad in ('Cram', 'cram', 'Cram::Sub'):
+        for bad in ('Filtered', 'filtered', 'Filtered::Sub'):
             plan = deck_move.plan_deck_move(col, [10], bad)
-            self.assertEqual(plan['status'], 'invalid', bad)
-            self.assertIn('filtered deck', plan['error'].casefold(), bad)
+            self.assertEqual(plan.status, 'invalid', bad)
+            self.assertIn('filtered deck', plan.error.casefold(), bad)
 
     def test_new_nested_subdeck_creates_deck_and_merges_single_undo_entry(self):
         col = FakeCollection(
             notes={10: FakeNote(10, [FakeCard(101, 1)])},
-            decks={1: 'A'},
+            decks={1: 'A', 2: 'Archive'},
         )
-        plan = deck_move.plan_deck_move(col, [10], ' Archive :: Duplicates ')
-        self.assertEqual(plan['status'], 'ready')
-        self.assertEqual(plan['deck_name'], 'Archive::Duplicates')
-        self.assertTrue(plan['creates_deck'])
-        self.assertIsNone(plan['deck_id'])
+        plan = deck_move.plan_deck_move(col, [10], ' archive :: Duplicates ')
+        self.assertEqual(plan.status, 'ready')
+        self.assertEqual(plan.deck_name, 'archive::Duplicates')
+        self.assertTrue(plan.creates_deck)
+        self.assertIsNone(plan.deck_id)
 
         deck_move.execute_deck_move(col, plan)
         new_did = col.decks.id_for_name('Archive::Duplicates')
         self.assertIsNotNone(new_did)
+        self.assertEqual(plan.deck_name, 'Archive::Duplicates')
         self.assertEqual(col.notes[10].cards()[0].did, new_did)
         self.assertEqual(len(col.undo_entries), 1)
         self.assertEqual(col.merged_undo_targets, [1])
@@ -168,18 +173,18 @@ class DeckMoveCoreTests(unittest.TestCase):
             decks={1: 'A', 3: 'Duplicates'},
         )
         plan = deck_move.plan_deck_move(col, [10, 20], 'Duplicates')
-        self.assertEqual(plan['status'], 'ready')
-        self.assertEqual(plan['card_ids'], [102])
-        self.assertEqual(plan['moving_note_ids'], [10])
-        self.assertEqual(plan['already_in_deck_cards'], 2)
+        self.assertEqual(plan.status, 'ready')
+        self.assertEqual(plan.card_ids, [102])
+        self.assertEqual(plan.moving_note_ids, [10])
+        self.assertEqual(plan.already_in_deck_cards, 2)
 
         deck_move.execute_deck_move(col, plan)
         self.assertEqual(col.set_deck_calls, [([102], 3)])
 
         noop = deck_move.plan_deck_move(col, [10, 20], 'Duplicates')
-        self.assertEqual(noop['status'], 'noop')
-        self.assertEqual(noop['card_ids'], [])
-        self.assertEqual(noop['already_in_deck_cards'], 3)
+        self.assertEqual(noop.status, 'noop')
+        self.assertEqual(noop.card_ids, [])
+        self.assertEqual(noop.already_in_deck_cards, 3)
 
     def test_skips_deleted_notes_and_aborts_when_none_remain(self):
         col = FakeCollection(
@@ -187,27 +192,27 @@ class DeckMoveCoreTests(unittest.TestCase):
             decks={1: 'A', 3: 'Duplicates'},
         )
         partial = deck_move.plan_deck_move(col, [10, 999], 'Duplicates')
-        self.assertEqual(partial['status'], 'ready')
-        self.assertEqual(partial['moving_note_ids'], [10])
-        self.assertEqual(partial['skipped_deleted_notes'], 1)
+        self.assertEqual(partial.status, 'ready')
+        self.assertEqual(partial.moving_note_ids, [10])
+        self.assertEqual(partial.skipped_deleted_notes, 1)
 
         gone = deck_move.plan_deck_move(col, [999, 1000], 'Duplicates')
-        self.assertEqual(gone['status'], 'no_notes')
-        self.assertEqual(gone['skipped_deleted_notes'], 2)
+        self.assertEqual(gone.status, 'no_notes')
+        self.assertEqual(gone.skipped_deleted_notes, 2)
 
     def test_pulls_cards_out_of_filtered_deck_even_when_home_deck_matches(self):
         col = FakeCollection(
             notes={
                 10: FakeNote(10, [FakeCard(101, 4, odid=3), FakeCard(102, 4, odid=1)]),
             },
-            decks={1: 'A', 3: 'Duplicates', 4: 'Cram'},
+            decks={1: 'A', 3: 'Duplicates', 4: 'Filtered'},
             filtered={4},
         )
         plan = deck_move.plan_deck_move(col, [10], 'Duplicates')
-        self.assertEqual(plan['status'], 'ready')
-        self.assertEqual(plan['card_ids'], [101, 102])
-        self.assertEqual(plan['already_in_deck_cards'], 0)
-        self.assertEqual(plan['filtered_deck_cards'], 2)
+        self.assertEqual(plan.status, 'ready')
+        self.assertEqual(plan.card_ids, [101, 102])
+        self.assertEqual(plan.already_in_deck_cards, 0)
+        self.assertEqual(plan.filtered_deck_cards, 2)
 
         deck_move.execute_deck_move(col, plan)
         self.assertEqual([(c.did, c.odid) for c in col.notes[10].cards()], [(3, 0), (3, 0)])

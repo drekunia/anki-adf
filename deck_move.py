@@ -1,9 +1,25 @@
 """Collection-level planning and execution for moving cards of targeted notes to a deck."""
+from dataclasses import dataclass, field
+
 try:
     from anki.errors import NotFoundError
 except ImportError:
     class NotFoundError(LookupError):
         pass
+
+
+@dataclass
+class DeckMovePlan:
+    status: str
+    deck_name: str = ''
+    deck_id: int | None = None
+    creates_deck: bool = False
+    card_ids: list[int] = field(default_factory=list)
+    moving_note_ids: list[int] = field(default_factory=list)
+    already_in_deck_cards: int = 0
+    filtered_deck_cards: int = 0
+    skipped_deleted_notes: int = 0
+    error: str | None = None
 
 
 def normal_decks(col):
@@ -40,10 +56,10 @@ def plan_deck_move(col, note_ids, raw_deck_name):
     """Inspect live cards of targeted notes and plan a move to a normal deck."""
     name, error = validate_deck_name(raw_deck_name)
     if error:
-        return {'status': 'invalid', 'error': error}
+        return DeckMovePlan(status='invalid', error=error)
     collision = _filtered_collision(col, name)
     if collision:
-        return {'status': 'invalid', 'error': collision}
+        return DeckMovePlan(status='invalid', error=collision)
     dest_did = col.decks.id_for_name(name)
     canonical = col.decks.name(dest_did) if dest_did is not None else name
     card_ids = []
@@ -77,27 +93,28 @@ def plan_deck_move(col, note_ids, raw_deck_name):
         status = 'noop'
     else:
         status = 'ready'
-    return {
-        'status': status,
-        'deck_name': canonical,
-        'deck_id': dest_did,
-        'creates_deck': dest_did is None,
-        'card_ids': card_ids,
-        'moving_note_ids': moving_note_ids,
-        'already_in_deck_cards': already_in_deck_cards,
-        'filtered_deck_cards': filtered_deck_cards,
-        'skipped_deleted_notes': skipped_deleted_notes,
-        'error': None,
-    }
+    return DeckMovePlan(
+        status=status,
+        deck_name=canonical,
+        deck_id=dest_did,
+        creates_deck=dest_did is None,
+        card_ids=card_ids,
+        moving_note_ids=moving_note_ids,
+        already_in_deck_cards=already_in_deck_cards,
+        filtered_deck_cards=filtered_deck_cards,
+        skipped_deleted_notes=skipped_deleted_notes,
+    )
 
 
 def execute_deck_move(col, plan):
     """Move planned cards into the destination deck in a single Anki undo step."""
-    if not plan['card_ids']:
+    if plan.status != 'ready' or not plan.card_ids:
         return None
-    if plan['creates_deck'] or plan['deck_id'] is None:
-        entry = col.add_custom_undo_entry(f"Move cards to {plan['deck_name']}")
-        dest_did = col.decks.id(plan['deck_name'])
-        col.set_deck(plan['card_ids'], dest_did)
+    if plan.creates_deck:
+        entry = col.add_custom_undo_entry(f"Move cards to {plan.deck_name}")
+        dest_did = col.decks.id(plan.deck_name)
+        plan.deck_id = dest_did
+        plan.deck_name = col.decks.name(dest_did)
+        col.set_deck(plan.card_ids, dest_did)
         return col.merge_undo_entries(entry)
-    return col.set_deck(plan['card_ids'], plan['deck_id'])
+    return col.set_deck(plan.card_ids, plan.deck_id)
