@@ -1,7 +1,9 @@
 import os, sys, types, copy, importlib.util
 from pathlib import Path
 os.environ['QT_QPA_PLATFORM'] = 'offscreen'
-qt_dll = os.add_dll_directory(r'C:\Program Files\Anki\app_packages\PyQt6\Qt6\bin')
+anki_roots = [Path(r'C:\Program Files\Anki'), Path(os.environ.get('LOCALAPPDATA', '')) / 'Programs' / 'Anki']
+qt_bin = next(root / 'app_packages' / 'PyQt6' / 'Qt6' / 'bin' for root in anki_roots if (root / 'app_packages' / 'PyQt6' / 'Qt6' / 'bin').is_dir())
+qt_dll = os.add_dll_directory(str(qt_bin))
 from PyQt6 import QtWidgets, QtGui, QtCore
 app = QtWidgets.QApplication([])
 QtGui.QFontDatabase.addApplicationFont(r'C:\Windows\Fonts\segoeui.ttf')
@@ -10,11 +12,44 @@ root = Path.cwd()
 sys.path.insert(0, str(root))
 import test_scanning as fixture
 col = fixture.Collection()
-for note in col.notes.values(): note.tags = ['duplicate'] if note.id == 1 else []
+decks_map = {1: 'A', 2: 'B', 3: 'Duplicates', 4: 'Cram'}
+filtered_decks = {4}
+cards_by_id = {}
+for note in col.notes.values():
+    note.tags = ['duplicate'] if note.id == 1 else []
+    note._cards = [types.SimpleNamespace(id=note.id * 10 + 1, did=note.did, odid=0)]
+    if note.id == 1:
+        note._cards.append(types.SimpleNamespace(id=note.id * 10 + 2, did=2, odid=0))
+    for card in note._cards:
+        cards_by_id[card.id] = card
+    note.cards = lambda n=note: list(n._cards)
 col.models = types.SimpleNamespace(all=lambda: [
     {'name': 'Kiku', 'flds': [{'name': 'Expression'}, {'name': 'ExpressionReading'}]},
     {'name': 'Kaishi', 'flds': [{'name': 'Word'}, {'name': 'WordReading'}]}])
-col.decks.all_names_and_ids = lambda: [types.SimpleNamespace(name='A'), types.SimpleNamespace(name='B')]
+def _all_names_and_ids(skip_empty_default=False, include_filtered=True):
+    return [types.SimpleNamespace(id=did, name=name) for did, name in decks_map.items() if include_filtered or did not in filtered_decks]
+def _id_for_name(name):
+    return next((did for did, existing in decks_map.items() if existing.casefold() == name.casefold()), None)
+def _is_filtered(did):
+    if isinstance(did, str): did = _id_for_name(did)
+    return did in filtered_decks
+def _deck_id(name, create=True):
+    existing = _id_for_name(name)
+    if existing is not None: return existing
+    if not create: return None
+    did = max(decks_map) + 1
+    decks_map[did] = name
+    return did
+col.decks = types.SimpleNamespace(
+    name=lambda did: decks_map[did],
+    all_names_and_ids=_all_names_and_ids,
+    id_for_name=_id_for_name,
+    is_filtered=_is_filtered,
+    id=_deck_id,
+)
+col.set_deck = lambda cids, did: [setattr(cards_by_id[cid], 'did', did) or setattr(cards_by_id[cid], 'odid', 0) for cid in cids]
+col.add_custom_undo_entry = lambda label: 1
+col.merge_undo_entries = lambda target: types.SimpleNamespace(card=True, deck=True)
 col.tags = types.SimpleNamespace(bulk_add=lambda ids, tag: [col.notes[nid].tags.append(tag) for nid in ids if tag not in col.notes[nid].tags])
 configuration = {'last': fixture.config(), 'presets': {'Demo': fixture.config()}, 'default_preset': 'Demo'}
 mw = QtWidgets.QMainWindow()
@@ -109,6 +144,7 @@ checker.preview()
 checker.grab().save(str(root / '.qa' / 'main.png'))
 result = addon.scan_collection(col, fixture.config(mode='all'))
 from adfqa.results_ui import ResultsDialog
+hooks_before = len(aqt.gui_hooks.operation_did_execute)
 results = ResultsDialog(copy.deepcopy(result), browser)
 results.show()
 app.processEvents()
@@ -163,6 +199,104 @@ export_path.unlink()
 results.tag_notes()
 assert 'duplicate' in col.notes[3].tags
 assert notices[-1]['parent'] is results
+# Ticket #7: Bulk move to an existing normal deck from Results.
+assert results.deck.currentText() == ''
+deck_items = [results.deck.itemText(i) for i in range(results.deck.count())]
+assert deck_items == ['A', 'B', 'Duplicates'], deck_items
+assert 'Cram' not in deck_items
+assert not results.move_button.isEnabled()
+assert results.move_button.text() == 'Move 3 notes', results.move_button.text()
+results.tags.setCurrentIndex(2)
+assert results.move_button.text() == 'Move 0 notes', results.move_button.text()
+results.tags.setCurrentIndex(0)
+assert results.move_button.text() == 'Move 3 notes', results.move_button.text()
+prompts = []
+orig_ask = result_module.askUser
+result_module.askUser = lambda text, **kwargs: (prompts.append(text), True)[1]
+results.deck.setEditText('Duplicates')
+assert results.move_button.isEnabled()
+results.move_notes()
+result_module.askUser = orig_ask
+assert prompts and '4 cards' in prompts[-1] and '3 notes' in prompts[-1] and 'Undo' in prompts[-1], prompts
+assert all(c.did == 3 for nid in (1, 3, 4) for c in col.notes[nid].cards())
+assert results.result['metadata'][1]['decks'] == ['Duplicates']
+assert results.result['metadata'][3]['decks'] == ['Duplicates']
+assert results.result['metadata'][4]['decks'] == ['Duplicates']
+# Current group's Notes table Decks column and comparison pane updated in place, checkboxes kept.
+note_decks = {results.notes.topLevelItem(i).data(0, result_module.ROLE): results.notes.topLevelItem(i).text(2)
+              for i in range(results.notes.topLevelItemCount())}
+assert note_decks[1] == 'Duplicates' and note_decks[3] == 'Duplicates', note_decks
+assert 'Decks: Duplicates' in results.note_views[0].toPlainText()
+assert results.checked[0] == {1, 2, 3, 4}
+assert notices[-1]['parent'] is results
+# Active deck search filter reflects moved decks.
+results.search.setText('Duplicates')
+assert not results.items[0].isHidden()
+results.search.setText('B')
+assert results.items[0].isHidden()
+results.search.clear()
+# Ticket #8: Invalid/filtered deck warnings, new subdeck creation, and live deck-list sync.
+warnings = []
+orig_warn = result_module.showWarning
+result_module.showWarning = lambda text, **kwargs: warnings.append(text)
+results.deck.setEditText('Archive::')
+assert results.move_button.isEnabled()
+results.move_notes()
+assert warnings and 'valid deck path' in warnings[-1].casefold(), warnings
+results.deck.setEditText('Cram')
+assert results.move_button.isEnabled()
+results.move_notes()
+assert 'filtered deck' in warnings[-1].casefold(), warnings
+result_module.showWarning = orig_warn
+prompts.clear()
+orig_ask = result_module.askUser
+result_module.askUser = lambda text, **kwargs: (prompts.append(text), True)[1]
+results.deck.setEditText('Archive::Duplicates')
+results.move_notes()
+result_module.askUser = orig_ask
+assert prompts and 'will be created' in prompts[-1].casefold(), prompts
+deck_items = [results.deck.itemText(i) for i in range(results.deck.count())]
+assert 'Archive::Duplicates' in deck_items and 'Cram' not in deck_items, deck_items
+assert results.deck.currentText() == 'Archive::Duplicates'
+# External deck changes refresh open Results dropdowns while preserving typed text.
+decks_map[50] = 'ExternalDeck'
+results.deck.setEditText('TypingInProgress')
+for hook in list(aqt.gui_hooks.operation_did_execute):
+    hook(types.SimpleNamespace(note=False, card=False, deck=True, notetype=False), None)
+deck_items = [results.deck.itemText(i) for i in range(results.deck.count())]
+assert 'ExternalDeck' in deck_items and results.deck.currentText() == 'TypingInProgress', (deck_items, results.deck.currentText())
+# Ticket #9: No-op moves, partial already-in-deck, Filtered Deck cards, and deleted notes.
+infos = []
+orig_info = result_module.showInfo
+result_module.showInfo = lambda text, **kwargs: infos.append(text)
+prompts.clear()
+orig_ask = result_module.askUser
+result_module.askUser = lambda text, **kwargs: (prompts.append(text), True)[1]
+results.deck.setEditText('Archive::Duplicates')
+results.move_notes()
+assert not prompts and infos and 'already in' in infos[-1].casefold(), (prompts, infos)
+# Simulate one card in a Filtered Deck, one deleted note, and two cards already in destination.
+archive_did = col.decks.id_for_name('Archive::Duplicates')
+col.notes[3]._cards[0].did = 4
+col.notes[3]._cards[0].odid = archive_did
+deleted_note = col.notes.pop(4)
+infos.clear()
+results.move_notes()
+assert prompts, 'Expected confirmation when one card needs pulling from Filtered Deck'
+assert '1 card' in prompts[-1] and '2 cards already in' in prompts[-1].casefold() and 'filtered deck' in prompts[-1].casefold() and '1 note' in prompts[-1].casefold(), prompts[-1]
+assert col.notes[3]._cards[0].did == archive_did and col.notes[3]._cards[0].odid == 0
+# All targeted notes deleted -> informational notice, no confirmation.
+prompts.clear()
+infos.clear()
+results.set_checks(False)
+results.checked[0] = {4}
+results.sync_checks()
+results.move_notes()
+assert not prompts and infos and 'no longer exist' in infos[-1].casefold(), (prompts, infos)
+col.notes[4] = deleted_note
+results.set_checks(True)
+result_module.showInfo = orig_info
+result_module.askUser = orig_ask
 # Search again closes old results before opening settings, including when canceled.
 real_checker = addon.CheckerDialog
 captured = []
@@ -191,6 +325,7 @@ empty = dict(scanned, matches=[], metadata={})
 results.replace_result(empty)
 assert not results.groups and results.notes.topLevelItemCount() == 0
 assert all(choice.count() == 0 for choice in results.note_choices)
+assert results.deck.currentText() == ''
 results.replace_result(scanned)
 results.set_checks(True)
 results.ignore_selected()
@@ -198,6 +333,7 @@ assert not results.groups
 assert configuration['profiles']['QA']['ignored_pairs']
 assert not messages, messages
 results.close()
+assert len(aqt.gui_hooks.operation_did_execute) == hooks_before
 checker.close()
 opened = []
 addon.CheckerDialog = lambda owner, initial_config=None: types.SimpleNamespace(exec=lambda: (opened.append(owner), 0)[1])

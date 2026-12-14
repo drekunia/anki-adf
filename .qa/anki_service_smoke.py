@@ -6,6 +6,7 @@ package.__path__ = [str(root)]
 sys.modules['adfserviceqa'] = package
 from adfserviceqa.scan_service import scan_collection
 from adfserviceqa.live_index import LiveIndex
+from adfserviceqa.deck_move import normal_decks, plan_deck_move, execute_deck_move
 from anki.collection import Collection
 import tempfile
 folder = tempfile.mkdtemp(prefix='collection-', dir=str(root / '.qa'))
@@ -63,6 +64,40 @@ try:
     assert len(result['matches']) == 1
     value['ignored_pairs'] = [[int(new.id), int(b.id)]]
     assert index.scan(col, value, int(new.id))['matches'] == []
-    print('PASS: real Anki temporary collection — deck/source search, normalized matching, multiple decks, any-sibling suspension, undoable tags, incremental mining index and ignore pairs', flush=True)
+    dest_did = col.decks.id('QA Duplicates')
+    assert 'QA Duplicates' in normal_decks(col)
+    plan = plan_deck_move(col, [int(a.id)], 'QA Duplicates')
+    assert plan['status'] == 'ready' and len(plan['card_ids']) == 2 and plan['moving_note_ids'] == [int(a.id)]
+    execute_deck_move(col, plan)
+    assert sorted(col.decks.name(c.did) for c in col.get_note(a.id).cards()) == ['QA Duplicates', 'QA Duplicates']
+    col.undo()
+    assert sorted(col.decks.name(c.did) for c in col.get_note(a.id).cards()) == ['QA Kaishi', 'QA Mining']
+    cram_did = col.decks.new_filtered('QA Cram')
+    assert 'QA Cram' not in normal_decks(col)
+    assert plan_deck_move(col, [int(a.id)], 'QA Cram')['status'] == 'invalid'
+    assert plan_deck_move(col, [int(a.id)], 'QA Cram::Sub')['status'] == 'invalid'
+    assert plan_deck_move(col, [int(a.id)], 'QA Archive::')['status'] == 'invalid'
+    nested_plan = plan_deck_move(col, [int(a.id)], 'QA Archive::Duplicates')
+    assert nested_plan['status'] == 'ready' and nested_plan['creates_deck'] is True
+    execute_deck_move(col, nested_plan)
+    assert sorted(col.decks.name(c.did) for c in col.get_note(a.id).cards()) == ['QA Archive::Duplicates', 'QA Archive::Duplicates']
+    col.undo()
+    assert sorted(col.decks.name(c.did) for c in col.get_note(a.id).cards()) == ['QA Kaishi', 'QA Mining']
+    assert col.decks.id_for_name('QA Archive::Duplicates') is None
+    # Pull cards out of a real Filtered Deck, skip deleted notes, and detect no-op moves.
+    col.sched.rebuild_filtered_deck(cram_did)
+    b_card_before = col.get_note(b.id).cards()[0]
+    assert b_card_before.did == cram_did and b_card_before.odid == decks[1]
+    drift_plan = plan_deck_move(col, [int(b.id), 999999999], 'QA Duplicates')
+    assert drift_plan['status'] == 'ready' and drift_plan['filtered_deck_cards'] == 1 and drift_plan['skipped_deleted_notes'] == 1
+    execute_deck_move(col, drift_plan)
+    b_card_after = col.get_note(b.id).cards()[0]
+    assert b_card_after.did == dest_did and b_card_after.odid == 0
+    assert plan_deck_move(col, [int(b.id)], 'QA Duplicates')['status'] == 'noop'
+    assert plan_deck_move(col, [999999999], 'QA Duplicates')['status'] == 'no_notes'
+    col.undo()
+    b_card_undone = col.get_note(b.id).cards()[0]
+    assert b_card_undone.did == cram_did and b_card_undone.odid == decks[1]
+    print('PASS: real Anki temporary collection — deck/source search, normalized matching, multiple decks, any-sibling suspension, undoable tags, undoable deck moves, incremental mining index and ignore pairs', flush=True)
 finally:
     col.close()

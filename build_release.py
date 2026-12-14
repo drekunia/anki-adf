@@ -7,9 +7,10 @@ import re
 import zipfile
 
 FILES = (
-    "__init__.py", "browser_window.py", "config_model.py", "duplicate_core.py",
-    "live_index.py", "preferences.py", "results_ui.py", "scan_history.py",
-    "scan_service.py", "config.json", "manifest.json", "LICENSE", "README.md",
+    "__init__.py", "browser_window.py", "config_model.py", "deck_move.py",
+    "duplicate_core.py", "live_index.py", "preferences.py", "results_ui.py",
+    "scan_history.py", "scan_service.py", "config.json", "manifest.json",
+    "LICENSE", "README.md",
 )
 
 
