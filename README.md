@@ -92,8 +92,9 @@ and a Kaishi note containing `食べる` form one group with two notes.
   Cancel leaves the old results closed.
 
 Results are a snapshot. In-view actions (tagging, ignoring, deleting) update the
-results in place; search again after external edits or an Anki Undo. Window sizes
-and pane proportions are remembered.
+results in place; search again after external edits or an Anki Undo. Window
+sizes, maximized state and pane proportions are remembered and fit to the
+available screen.
 
 ### Match statuses
 
@@ -113,8 +114,10 @@ spelling mismatches take priority over formatting differences.
 
 1. Check a group to select all its notes, or check individual notes in the note
    table. **Select visible groups** checks all currently displayed groups.
-2. Enter a tag, or leave the field empty to use **`duplicate`**. The dimmed
-   placeholder shows this default.
+2. Enter one or more space-separated tags with autocomplete from your collection
+   tags, click **▾** to multi-select collection tags (or add a brand-new tag),
+   or leave the field empty to use **`duplicate`**. The dimmed placeholder shows
+   this default.
 3. Choose a **Target**: all sources or a particular source.
 4. Enable any review categories you want to include, then click **Tag N notes**
    or **Delete N notes…**.
@@ -123,13 +126,17 @@ Reading mismatches, spelling mismatches and missing readings are excluded from
 bulk tagging and bulk deletion unless explicitly included. Unavailable inclusion
 options are disabled.
 
-The summary shows checked notes, eligible target notes, and untagged/already-tagged
-counts. Tagging confirmation rereads current tags, preserves existing tags, and
-applies to the whole note and all its cards.
+The summary shows checked notes, eligible targets, and counts of notes needing
+tags vs. already having all selected tags. Tagging confirmation rereads current
+tags and lists any brand-new tags that will be created. Existing tags are
+preserved; tags are not added twice. Tags apply to the whole note and all its
+cards in a single undoable Anki operation.
 
 **Only checked notes in visible groups qualify.** Status and note-type filters
-also restrict eligible pairs. Tag-state filters use the tag entered above and
-restrict eligible notes while retaining groups for context.
+also restrict eligible pairs. Tag-state filters use the tags entered above
+(**already-tagged** means having all selected tags; **missing tags** means
+lacking at least one) and restrict eligible notes while retaining groups for
+context.
 
 ### Delete notes from results
 
@@ -141,7 +148,7 @@ You can delete notes directly in any results dialog (including post-add warnings
   does nothing).
 - **Bulk delete**: select notes/groups, set **Target** and filters, and click
   **Delete N notes…** in **Bulk actions** (available even if the tag field is
-  empty or contains spaces).
+  empty or invalid).
 
 Every deletion checks Anki live before prompting and defaults confirmation to
 **No**, showing the live note count, total card count, and how many cards have
@@ -156,14 +163,29 @@ undo a deletion in Anki, click **Search again…** to refresh the results.
 
 ### Ignore intentional overlaps
 
-Use **Ignore selected overlaps…** when you deliberately want to keep two notes
-with the same value. Check both notes, or their whole group, before clicking it.
+Use **Ignore selected overlaps** when you want to suppress two notes sharing the
+same value. Check both notes, or their whole group, then choose an option from
+the menu:
 
-The add-on remembers the note pair for the current profile and suppresses that
-pair across all shared values in future scans. Other pairs with the same value
-can still appear. Notes and tags remain unchanged.
+- **Ignore for this session** hides the selected note-pair overlaps immediately
+  for the current Anki profile session. Session ignores are kept in memory only,
+  never written to disk, and clear automatically when you switch profiles or
+  restart Anki.
+- **Ignore permanently…** saves the note pairs for the current profile after
+  confirmation so they stay suppressed across restarts.
 
-Use **Reset ignored overlaps…** in the setup window to clear the profile's list.
+Both modes use the same symmetric note-pair key and suppress those pairs across
+all shared values in future scans, post-Add mining warnings, and CSV exports.
+Other pairs with the same value can still appear, and notes and tags remain
+unchanged.
+
+To reverse session ignores mid-session, open **Ignore selected overlaps** and
+choose **Undo last session ignore** or **Clear session ignores**. Overlaps
+ignored in the current results window reappear immediately; rerun the scan to
+see overlaps that were already excluded before that scan ran.
+
+Use **Reset ignored overlaps** in the setup window to clear session ignores or
+permanent ignores independently.
 
 ### Export CSV
 
