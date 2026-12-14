@@ -11,8 +11,8 @@ from aqt.utils import askUser, qconnect, showInfo, showWarning, tooltip
 from .duplicate_core import group_matches, normalize, save_report, tag_targets
 from .browser_window import browser_window
 from .preferences import settings, save_settings, ignore_pairs
-from .tag_logic import (TagStateFilter, canonicalize_tags, merge_note_tags,
-                        note_matches_tag_state, partition_tag_status)
+from .tag_logic import (TagStateFilter, canonicalize_tags, group_matches_tag_state,
+                        merge_note_tags, note_matches_tag_state, partition_tag_status)
 from .tag_picker import TagPicker
 
 STATUS = {'match': 'Exact text match', 'normalized-match': 'Normalized match',
@@ -215,6 +215,7 @@ class ResultsDialog(QDialog):
                                 (self.minimum, 'valueChanged')]:
             qconnect(getattr(control, signal), self.filter)
         qconnect(self.tag.changed, self.filter)
+        qconnect(self.tag.about_to_open, self.refresh_collection_tags)
         qconnect(self.side.currentIndexChanged, self.update_checked)
         qconnect(self.sorting.currentIndexChanged, self.apply_sort)
         qconnect(check.clicked, lambda: self.set_checks(True))
@@ -349,12 +350,17 @@ class ResultsDialog(QDialog):
             viewer.setHtml(''.join(output))
 
     def refresh_collection_tags(self):
-        tags_manager = getattr(mw.col, 'tags', None) if mw.col is not None else None
-        if tags_manager is not None and hasattr(tags_manager, 'all'):
-            self.tag.set_collection_tags(tags_manager.all())
-
-    def effective_tags(self):
-        return self.tag.effective_tags()
+        col = getattr(mw, 'col', None)
+        tags_manager = getattr(col, 'tags', None) if col is not None else None
+        if tags_manager is None or not hasattr(tags_manager, 'all'):
+            self.tag.set_collection_tags([])
+            return
+        try:
+            tags = tags_manager.all()
+        except Exception:
+            self.tag.set_collection_tags([])
+            return
+        self.tag.set_collection_tags(tags)
 
     def _filter_effective_tags(self):
         parsed = self.tag.parsed()
@@ -373,14 +379,11 @@ class ResultsDialog(QDialog):
             content = group['value'] + ' ' + ' '.join(note['model'] + ' ' + ' '.join(note['fields']) + ' ' +
                 ' '.join(metadata.get(nid, {}).get('decks', [])) for nid, note in group['notes'].items())
             pair_kinds = {'same' if m['left_model'] == m['right_model'] else 'cross' for m in group['matches']}
-            already = [note_matches_tag_state(metadata.get(nid, {}).get('tags', []), filter_tags, TagStateFilter.ALREADY_TAGGED)
-                       for nid in group['notes']]
+            group_tags = [metadata.get(nid, {}).get('tags', []) for nid in group['notes']]
             match = (text in content.casefold() and len(group['notes']) >= self.minimum.value()
                      and (not status or status in group['statuses'] or status == 'review' and bool(group['statuses'] & REVIEW))
                      and (not kind or kind in pair_kinds)
-                     and (tag_state == TagStateFilter.ANY
-                          or tag_state == TagStateFilter.ALREADY_TAGGED and any(already)
-                          or tag_state == TagStateFilter.MISSING_TAGS and not all(already)))
+                     and group_matches_tag_state(group_tags, filter_tags, tag_state))
             item.setHidden(not match)
         self.update_checked()
 
@@ -561,10 +564,14 @@ def show_results(result, parent=None):
     dialog.activateWindow()
 
 
+def _refresh_all_open_results_tags(*_):
+    for dialog in list(_open_results):
+        dialog.refresh_collection_tags()
+
+
 def _refresh_open_results_tags(changes, _handler):
     if getattr(changes, 'tag', False):
-        for dialog in list(_open_results):
-            dialog.refresh_collection_tags()
+        _refresh_all_open_results_tags()
 
 
 def _close_results():
@@ -572,4 +579,6 @@ def _close_results():
 
 
 gui_hooks.operation_did_execute.append(_refresh_open_results_tags)
+if hasattr(gui_hooks, 'sync_did_finish'):
+    gui_hooks.sync_did_finish.append(_refresh_all_open_results_tags)
 gui_hooks.profile_will_close.append(_close_results)

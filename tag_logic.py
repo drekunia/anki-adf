@@ -43,33 +43,6 @@ def _has_empty_hierarchy_segment(tag):
     return "::" in tag and any(part == "" for part in tag.split("::"))
 
 
-def parse_tags(raw_text, collection_tags=(), default_tag=DEFAULT_TAG):
-    lookup = _collection_lookup(collection_tags)
-    tokens = (raw_text or "").split()
-    is_default = not tokens
-    if is_default:
-        canonical = lookup.get(default_tag.casefold(), default_tag)
-        new_tags = [] if default_tag.casefold() in lookup else [canonical]
-        return ParsedTags([canonical], new_tags, [], True)
-    effective, new_tags, invalid, seen, seen_invalid = [], [], [], set(), set()
-    for token in tokens:
-        if _has_empty_hierarchy_segment(token):
-            if token not in seen_invalid:
-                seen_invalid.add(token)
-                invalid.append(token)
-            continue
-        folded = token.casefold()
-        if folded in seen:
-            continue
-        seen.add(folded)
-        if folded in lookup:
-            effective.append(lookup[folded])
-        else:
-            effective.append(token)
-            new_tags.append(token)
-    return ParsedTags(effective, new_tags, invalid, False)
-
-
 def canonicalize_tags(tags, collection_tags=()):
     lookup = _collection_lookup(collection_tags)
     effective, new_tags = [], []
@@ -81,6 +54,23 @@ def canonicalize_tags(tags, collection_tags=()):
             effective.append(tag)
             new_tags.append(tag)
     return effective, new_tags
+
+
+def parse_tags(raw_text, collection_tags=(), default_tag=DEFAULT_TAG):
+    tokens = (raw_text or "").split()
+    if not tokens:
+        effective, new_tags = canonicalize_tags([default_tag], collection_tags)
+        return ParsedTags(effective, new_tags, [], True)
+    valid_tokens, invalid, seen_invalid = [], [], set()
+    for token in tokens:
+        if _has_empty_hierarchy_segment(token):
+            if token not in seen_invalid:
+                seen_invalid.add(token)
+                invalid.append(token)
+        else:
+            valid_tokens.append(token)
+    effective, new_tags = canonicalize_tags(valid_tokens, collection_tags)
+    return ParsedTags(effective, new_tags, invalid, False)
 
 
 def _has_all_tags(note_tags, effective_tags):
@@ -98,6 +88,12 @@ def note_matches_tag_state(note_tags, effective_tags, state):
     if state == TagStateFilter.MISSING_TAGS:
         return not _has_all_tags(note_tags, effective_tags)
     raise ValueError(f"Unsupported tag state filter: {state!r}")
+
+
+def group_matches_tag_state(note_tags_list, effective_tags, state):
+    if state is None or state == TagStateFilter.ANY:
+        return True
+    return any(note_matches_tag_state(tags, effective_tags, state) for tags in note_tags_list)
 
 
 def partition_tag_status(note_tags_by_id, effective_tags):
@@ -124,6 +120,36 @@ def token_at_cursor(text, cursor):
     while end < len(text) and not text[end].isspace():
         end += 1
     return start, end, text[start:end]
+
+
+def autocomplete_candidates(text, cursor, collection_tags):
+    text = text or ""
+    start, end, token = token_at_cursor(text, cursor)
+    if not token:
+        return "", []
+    excluded = {tok.casefold() for tok in (text[:start] + " " + text[end:]).split()}
+    folded_token = token.casefold()
+    matches = [
+        tag for tag in collection_tags or ()
+        if tag.casefold() not in excluded and folded_token in tag.casefold()
+    ]
+    return token, matches
+
+
+def filter_popover_tags(query, listed_tags, collection_tags=(), default_tag=DEFAULT_TAG):
+    trimmed = (query or "").strip()
+    folded = trimmed.casefold()
+    matches, exact_present = [], False
+    for tag in listed_tags or ():
+        tag_folded = tag.casefold()
+        if not folded or folded in tag_folded:
+            matches.append(tag)
+        if folded and tag_folded == folded:
+            exact_present = True
+    can_add = bool(trimmed) and not any(ch.isspace() for ch in trimmed) and not exact_present
+    if can_add:
+        can_add = parse_tags(trimmed, collection_tags, default_tag).is_valid
+    return matches, can_add
 
 
 def replace_token_at_cursor(text, cursor, replacement):

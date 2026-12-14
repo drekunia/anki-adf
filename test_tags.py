@@ -1,6 +1,7 @@
 """Unit tests for pure multi-tag parsing, filtering, merging, and editing logic."""
 import unittest
-from tag_logic import (TagStateFilter, canonicalize_tags, merge_note_tags,
+from tag_logic import (TagStateFilter, autocomplete_candidates, canonicalize_tags,
+                       filter_popover_tags, group_matches_tag_state, merge_note_tags,
                        note_matches_tag_state, parse_tags, partition_tag_status,
                        replace_token_at_cursor, toggle_tag_in_text, token_at_cursor)
 
@@ -73,6 +74,19 @@ class TagStatusTests(unittest.TestCase):
         merged = merge_note_tags(["Duplicate", "known"], ["duplicate", "review::jp", "Review::JP"])
         self.assertEqual(merged, ["Duplicate", "known", "review::jp"])
 
+    def test_group_matches_tag_state_uses_any_for_already_and_missing(self):
+        effective = ["duplicate", "review::jp"]
+        all_tagged = [["duplicate", "review::jp"], ["Duplicate", "Review::JP"]]
+        mixed = [["duplicate", "review::jp"], ["duplicate"]]
+        none_tagged = [["duplicate"], []]
+        self.assertTrue(group_matches_tag_state(all_tagged, effective, TagStateFilter.ALREADY_TAGGED))
+        self.assertFalse(group_matches_tag_state(all_tagged, effective, TagStateFilter.MISSING_TAGS))
+        self.assertTrue(group_matches_tag_state(mixed, effective, TagStateFilter.ALREADY_TAGGED))
+        self.assertTrue(group_matches_tag_state(mixed, effective, TagStateFilter.MISSING_TAGS))
+        self.assertFalse(group_matches_tag_state(none_tagged, effective, TagStateFilter.ALREADY_TAGGED))
+        self.assertTrue(group_matches_tag_state(none_tagged, effective, TagStateFilter.MISSING_TAGS))
+        self.assertTrue(group_matches_tag_state(none_tagged, effective, TagStateFilter.ANY))
+
 
 class TokenEditingTests(unittest.TestCase):
     def test_token_at_cursor_extracts_active_word(self):
@@ -99,6 +113,33 @@ class TokenEditingTests(unittest.TestCase):
         self.assertEqual(removed, "brand_new other")
         emptied = toggle_tag_in_text("brand_new", "BRAND_NEW", False)
         self.assertEqual(emptied, "")
+
+    def test_autocomplete_candidates_excludes_other_tokens_and_matches_substring(self):
+        collection = ["dup::kanji", "duplicate", "my_tag_old", "Review::JP"]
+        token, candidates = autocomplete_candidates("dup::kanji rev", 14, collection)
+        self.assertEqual(token, "rev")
+        self.assertEqual(candidates, ["Review::JP"])
+        token, candidates = autocomplete_candidates("dup::kanji dup", 14, collection)
+        self.assertEqual(token, "dup")
+        self.assertEqual(candidates, ["duplicate"])
+        token, candidates = autocomplete_candidates("dup::kanji ", 11, collection)
+        self.assertEqual(token, "")
+        self.assertEqual(candidates, [])
+
+    def test_filter_popover_tags_matches_substrings_and_validates_inline_add(self):
+        listed = ["my_tag", "dup::kanji", "Review::JP"]
+        matches, can_add = filter_popover_tags("rev", listed, ["dup::kanji", "Review::JP"])
+        self.assertEqual(matches, ["Review::JP"])
+        self.assertTrue(can_add)
+        matches, can_add = filter_popover_tags("review::jp", listed, ["dup::kanji", "Review::JP"])
+        self.assertEqual(matches, ["Review::JP"])
+        self.assertFalse(can_add)
+        matches, can_add = filter_popover_tags("two words", listed, ["dup::kanji", "Review::JP"])
+        self.assertEqual(matches, [])
+        self.assertFalse(can_add)
+        matches, can_add = filter_popover_tags("jp::", listed, ["dup::kanji", "Review::JP"])
+        self.assertEqual(matches, [])
+        self.assertFalse(can_add)
 
 
 if __name__ == "__main__":

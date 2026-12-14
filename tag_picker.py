@@ -1,10 +1,13 @@
 """Reusable pure-Qt multi-tag picker with per-token autocomplete and checkable popover."""
-from aqt.qt import (QCompleter, QEvent, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget,
-                    QListWidgetItem, QModelIndex, QPoint, QPushButton, QStringListModel,
-                    QToolButton, QVBoxLayout, QWidget, Qt, pyqtSignal)
+from contextlib import contextmanager
+from aqt.qt import (QCompleter, QEvent, QFrame, QGuiApplication, QHBoxLayout, QLabel,
+                    QLineEdit, QListWidget, QListWidgetItem, QModelIndex, QPoint,
+                    QPushButton, QSizePolicy, QStringListModel, QToolButton,
+                    QVBoxLayout, QWidget, Qt, pyqtSignal)
 from aqt.utils import qconnect
-from .tag_logic import (DEFAULT_TAG, dedupe_tags, parse_tags, replace_token_at_cursor,
-                        toggle_tag_in_text, token_at_cursor)
+from .tag_logic import (DEFAULT_TAG, autocomplete_candidates, dedupe_tags,
+                        filter_popover_tags, parse_tags, replace_token_at_cursor,
+                        toggle_tag_in_text)
 
 
 class _TagLineEdit(QLineEdit):
@@ -27,18 +30,17 @@ class _TagLineEdit(QLineEdit):
     def _popup_visible(self):
         return self._completer.popup().isVisible()
 
-    def _other_tokens_folded(self, text, start, end):
-        others = (text[:start] + " " + text[end:]).split()
-        return {tok.casefold() for tok in others}
+    def focusInEvent(self, event):
+        self._owner.about_to_open.emit()
+        super().focusInEvent(event)
 
     def _update_completions(self, *_):
-        text = self.text()
-        start, end, token = token_at_cursor(text, self.cursorPosition())
-        if not token:
+        token, candidates = autocomplete_candidates(
+            self.text(), self.cursorPosition(), self._owner.collection_tags()
+        )
+        if not token or not candidates:
             self._completer.popup().hide()
             return
-        excluded = self._other_tokens_folded(text, start, end)
-        candidates = [tag for tag in self._owner.collection_tags() if tag.casefold() not in excluded]
         self._model.setStringList(candidates)
         self._completer.setCompletionPrefix(token)
         if self._completer.completionCount() == 0:
@@ -46,7 +48,8 @@ class _TagLineEdit(QLineEdit):
             return
         rect = self.cursorRect()
         popup = self._completer.popup()
-        rect.setWidth(max(self.width(), popup.sizeHintForColumn(0) + popup.verticalScrollBar().sizeHint().width() + 16))
+        content_width = popup.sizeHintForColumn(0) + popup.verticalScrollBar().sizeHint().width() + self.fontMetrics().height()
+        rect.setWidth(max(self.width(), content_width))
         self._completer.complete(rect)
         popup.setCurrentIndex(QModelIndex())
 
@@ -59,7 +62,15 @@ class _TagLineEdit(QLineEdit):
     def _handle_popup_key(self, event):
         key = event.key()
         popup = self._completer.popup()
-        if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Tab):
+        if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            index = popup.currentIndex()
+            if index.isValid() and index.data():
+                self._insert_completion(index.data())
+            else:
+                popup.hide()
+            event.accept()
+            return True
+        if key == Qt.Key.Key_Tab:
             index = popup.currentIndex()
             completion = index.data() if index.isValid() else self._completer.currentCompletion()
             if completion:
@@ -95,10 +106,9 @@ class _TagLineEdit(QLineEdit):
         return super().eventFilter(obj, event)
 
     def keyPressEvent(self, event):
-        if self._popup_visible():
-            if self._handle_popup_key(event):
-                return
-        elif event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+        if self._popup_visible() and self._handle_popup_key(event):
+            return
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             event.accept()
             return
         super().keyPressEvent(event)
@@ -112,6 +122,7 @@ class _TagPopover(QFrame):
     def __init__(self, owner):
         super().__init__(owner, Qt.WindowType.Popup)
         self._owner = owner
+        self._anchor = owner
         self._syncing = False
         self.setFrameShape(QFrame.Shape.StyledPanel)
         self.setFrameShadow(QFrame.Shadow.Raised)
@@ -125,9 +136,9 @@ class _TagPopover(QFrame):
         self.add_button.hide()
         layout.addWidget(self.add_button)
         self.list_widget = QListWidget(self)
-        self.list_widget.setMinimumSize(240, 180)
-        self.list_widget.setMaximumHeight(260)
-        layout.addWidget(self.list_widget)
+        self.list_widget.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self.list_widget.setMinimumHeight(0)
+        layout.addWidget(self.list_widget, 1)
         footer = QHBoxLayout()
         self.selection_label = QLabel(self)
         self.clear_button = QPushButton("Clear", self)
@@ -140,14 +151,72 @@ class _TagPopover(QFrame):
         qconnect(self.list_widget.itemChanged, self._item_toggled)
         qconnect(self.clear_button.clicked, self._clear_all)
 
+    @contextmanager
+    def _guard_sync(self):
+        previous = self._syncing
+        self._syncing = True
+        try:
+            yield
+        finally:
+            self._syncing = previous
+
+    def sync_from_owner(self):
+        if self.isVisible() and not self._syncing:
+            self.refresh()
+
+    def _position_for_anchor(self, anchor):
+        metrics = self.fontMetrics()
+        row_height = max(self.list_widget.sizeHintForRow(0), metrics.height() + 8)
+        margins = self.layout().contentsMargins()
+        spacing = self.layout().spacing()
+        chrome_height = (
+            self.filter_edit.sizeHint().height()
+            + (self.add_button.sizeHint().height() + spacing if self.add_button.isVisible() else 0)
+            + max(self.selection_label.sizeHint().height(), self.clear_button.sizeHint().height())
+            + margins.top()
+            + margins.bottom()
+            + spacing * 2
+            + self.frameWidth() * 2
+        )
+        visible_rows = max(3, min(8, self.list_widget.count() or 5))
+        desired_height = chrome_height + row_height * visible_rows + self.list_widget.frameWidth() * 2
+        min_width = max(
+            anchor.width(),
+            metrics.horizontalAdvance("M") * 24,
+            self.filter_edit.sizeHint().width(),
+            self.clear_button.sizeHint().width() + self.selection_label.sizeHint().width() + margins.left() + margins.right() + spacing * 3,
+        )
+        screen = anchor.screen() or QGuiApplication.primaryScreen()
+        avail = screen.availableGeometry() if screen is not None else None
+        below_origin = anchor.mapToGlobal(QPoint(0, anchor.height()))
+        above_origin = anchor.mapToGlobal(QPoint(0, 0))
+        if avail is not None:
+            width = min(min_width, max(120, avail.width() - 16))
+            space_below = avail.bottom() - below_origin.y() + 1
+            space_above = above_origin.y() - avail.top()
+            place_below = space_below >= desired_height or space_below >= space_above
+            available_height = space_below if place_below else space_above
+            max_height = min(avail.height() - 16, max(chrome_height + row_height * 2, available_height))
+            height = min(desired_height, max_height)
+            if place_below:
+                y = max(avail.top(), min(below_origin.y(), avail.bottom() - height + 1))
+            else:
+                y = max(avail.top(), above_origin.y() - height)
+            x = max(avail.left(), min(below_origin.x(), avail.right() - width + 1))
+        else:
+            width, height = min_width, desired_height
+            x, y = below_origin.x(), below_origin.y()
+        self.list_widget.setMaximumHeight(max(row_height * 2, height - chrome_height))
+        self.resize(width, height)
+        self.move(x, y)
+
     def open_below(self, anchor):
+        self._anchor = anchor
         self.filter_edit.blockSignals(True)
         self.filter_edit.clear()
         self.filter_edit.blockSignals(False)
         self.refresh()
-        self.resize(max(anchor.width(), 280), 270)
-        pos = anchor.mapToGlobal(QPoint(0, anchor.height()))
-        self.move(pos)
+        self._position_for_anchor(anchor)
         self.show()
         self.filter_edit.setFocus()
 
@@ -158,16 +227,15 @@ class _TagPopover(QFrame):
         item.setCheckState(Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked)
 
     def refresh(self):
-        self._syncing = True
-        self.list_widget.clear()
-        parsed = self._owner.parsed()
-        entered = set() if parsed.is_default else {tag.casefold() for tag in parsed.effective_tags}
-        new_tags = [] if parsed.is_default else list(parsed.new_tags)
-        for tag in new_tags:
-            self._add_checkable_item(f"{tag} (new)", tag, True)
-        for tag in self._owner.collection_tags():
-            self._add_checkable_item(tag, tag, tag.casefold() in entered)
-        self._syncing = False
+        with self._guard_sync():
+            self.list_widget.clear()
+            parsed = self._owner.parsed()
+            entered = set() if parsed.is_default else {tag.casefold() for tag in parsed.effective_tags}
+            new_tags = [] if parsed.is_default else list(parsed.new_tags)
+            for tag in new_tags:
+                self._add_checkable_item(f"{tag} (new)", tag, True)
+            for tag in self._owner.collection_tags():
+                self._add_checkable_item(tag, tag, tag.casefold() in entered)
         self._update_footer()
         self._apply_filter()
 
@@ -183,23 +251,22 @@ class _TagPopover(QFrame):
 
     def _apply_filter(self, *_):
         query = self.filter_edit.text().strip()
-        folded = query.casefold()
-        exact_present = False
+        listed = [self.list_widget.item(i).data(self.ROLE) for i in range(self.list_widget.count())]
+        matches, can_add = filter_popover_tags(
+            query, listed, self._owner.collection_tags(), self._owner.default_tag
+        )
+        visible_set = {tag.casefold() for tag in matches}
         for i in range(self.list_widget.count()):
             item = self.list_widget.item(i)
-            tag = item.data(self.ROLE)
-            visible = not folded or folded in tag.casefold()
-            item.setHidden(not visible)
-            if folded and tag.casefold() == folded:
-                exact_present = True
-        can_add = bool(query) and not any(ch.isspace() for ch in query) and not exact_present
-        if can_add:
-            can_add = self._owner.parse_text(query).is_valid
+            item.setHidden(item.data(self.ROLE).casefold() not in visible_set)
+        was_visible = self.add_button.isVisible()
         if can_add:
             self.add_button.setText(f'Add "{query}"')
             self.add_button.show()
         else:
             self.add_button.hide()
+        if self.isVisible() and was_visible != self.add_button.isVisible():
+            self._position_for_anchor(self._anchor)
 
     def _add_filtered_tag(self):
         if not self.add_button.isVisible():
@@ -207,11 +274,8 @@ class _TagPopover(QFrame):
         query = self.filter_edit.text().strip()
         if not query:
             return
-        self._syncing = True
-        try:
+        with self._guard_sync():
             self._owner.toggle_tag(query, True)
-        finally:
-            self._syncing = False
         self.filter_edit.clear()
         self.refresh()
 
@@ -220,19 +284,13 @@ class _TagPopover(QFrame):
             return
         tag = item.data(self.ROLE)
         checked = item.checkState() == Qt.CheckState.Checked
-        self._syncing = True
-        try:
+        with self._guard_sync():
             self._owner.toggle_tag(tag, checked)
-        finally:
-            self._syncing = False
         self._update_footer()
 
     def _clear_all(self):
-        self._syncing = True
-        try:
+        with self._guard_sync():
             self._owner.clear()
-        finally:
-            self._syncing = False
         self.refresh()
 
 
@@ -240,6 +298,7 @@ class TagPicker(QWidget):
     """Multi-tag input with per-token autocomplete and a checkable collection-tag popover."""
 
     changed = pyqtSignal()
+    about_to_open = pyqtSignal()
 
     def __init__(self, parent=None, default_tag=DEFAULT_TAG):
         super().__init__(parent)
@@ -260,8 +319,8 @@ class TagPicker(QWidget):
         qconnect(self.browse_button.clicked, self.open_popover)
 
     def _emit_changed(self, *_):
-        if self._popover is not None and self._popover.isVisible() and not self._popover._syncing:
-            self._popover.refresh()
+        if self._popover is not None:
+            self._popover.sync_from_owner()
         self.changed.emit()
 
     def set_collection_tags(self, tags):
@@ -269,8 +328,8 @@ class TagPicker(QWidget):
         if unique == self._collection_tags:
             return
         self._collection_tags = unique
-        if self._popover is not None and self._popover.isVisible():
-            self._popover.refresh()
+        if self._popover is not None:
+            self._popover.sync_from_owner()
         self.changed.emit()
 
     def collection_tags(self):
@@ -288,19 +347,14 @@ class TagPicker(QWidget):
     def toggle_tag(self, tag, checked):
         self.set_text(toggle_tag_in_text(self.text(), tag, checked, self._collection_tags))
 
-    def placeholderText(self):
-        return self.line_edit.placeholderText()
-
-    def parse_text(self, raw_text):
-        return parse_tags(raw_text, self._collection_tags, self.default_tag)
-
     def parsed(self):
-        return self.parse_text(self.text())
+        return parse_tags(self.text(), self._collection_tags, self.default_tag)
 
     def effective_tags(self):
         return self.parsed().effective_tags
 
     def open_popover(self):
+        self.about_to_open.emit()
         if self._popover is None:
             self._popover = _TagPopover(self)
         self._popover.open_below(self)
