@@ -217,6 +217,36 @@ class DeckMoveCoreTests(unittest.TestCase):
         deck_move.execute_deck_move(col, plan)
         self.assertEqual([(c.did, c.odid) for c in col.notes[10].cards()], [(3, 0), (3, 0)])
 
+    def test_status_enum_and_prompt_formatters(self):
+        plan = deck_move.DeckMovePlan(
+            status=deck_move.MovePlanStatus.READY,
+            deck_name='Archive::Dupes',
+            creates_deck=True,
+            card_ids=[101],
+            moving_note_ids=[10],
+            already_in_deck_cards=1,
+            filtered_deck_cards=1,
+            skipped_deleted_notes=1,
+        )
+        self.assertIs(plan.status, deck_move.MovePlanStatus.READY)
+        self.assertEqual(plan.status, 'ready')
+        confirm = deck_move.format_move_confirmation(plan)
+        self.assertIn("Move 1 card (from 1 note) to 'Archive::Dupes'?", confirm)
+        self.assertIn("1 card already in 'Archive::Dupes' will be skipped.", confirm)
+        self.assertIn('1 card will be removed from a filtered deck.', confirm)
+        self.assertIn('1 targeted note no longer exists and will be skipped.', confirm)
+        self.assertIn("Deck 'Archive::Dupes' does not exist yet and will be created.", confirm)
+
+        noop = deck_move.DeckMovePlan(
+            status=deck_move.MovePlanStatus.NOOP,
+            deck_name='Duplicates',
+            already_in_deck_cards=2,
+            skipped_deleted_notes=2,
+        )
+        noop_text = deck_move.format_move_noop(noop)
+        self.assertIn("All 2 cards of the targeted notes are already in 'Duplicates'.", noop_text)
+        self.assertIn('2 targeted notes no longer exist and were skipped.', noop_text)
+
 
 if __name__ == '__main__':
     unittest.main()

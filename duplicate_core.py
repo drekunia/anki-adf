@@ -187,9 +187,14 @@ def save_report(path, matches):
         writer.writerows(matches)
 
 
-def tag_targets(matches, include_reading=False, include_spelling=False, only_field=None,
-                include_missing=False, only_source=None):
-    """Calculate which notes to tag. No mutation occurs here."""
+def plural(count, singular, plural_form=None):
+    """Format an integer count with its singular or plural noun."""
+    return f"{count:,} {singular if count == 1 else (plural_form or singular + 's')}"
+
+
+def bulk_targets(matches, include_reading=False, include_spelling=False, only_field=None,
+                 include_missing=False, only_source=None):
+    """Calculate eligible Target Notes for bulk actions (tagging, moving, deleting). No mutation occurs here."""
     statuses = {"match", "normalized-match"}
     if include_reading:
         statuses.add("reading-mismatch")
@@ -207,6 +212,9 @@ def tag_targets(matches, include_reading=False, include_spelling=False, only_fie
             if only_field is None or only_field in match[f"{side}_fields"].split(","):
                 targets.add(match[f"{side}_note_id"])
     return sorted(targets)
+
+
+tag_targets = bulk_targets
 
 
 def group_matches(matches):
@@ -230,7 +238,7 @@ def recompute_overlap(matches, metadata, overlap):
     """Recompute per-source matched note counts and percentages from remaining matches."""
     affected = {nid for match in matches for nid in (match["left_note_id"], match["right_note_id"])}
     updated = []
-    for index, stat in enumerate(overlap):
+    for index, stat in enumerate(overlap or ()):
         matched = sum(index in metadata.get(nid, {}).get("sources", ()) for nid in affected)
         notes = stat.get("notes", 0)
         percent = 100 * matched / notes if notes else 0.0

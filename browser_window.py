@@ -2,8 +2,17 @@
 
 import aqt
 from aqt import mw
-from aqt.qt import QGuiApplication, Qt
+from aqt.qt import QComboBox, QCompleter, QGuiApplication, Qt
 from .window_fit import DEFAULT_FRAME_MARGINS, fit_window, record_window_state
+
+
+def make_searchable_combo(combo):
+    """Configure an editable QComboBox with case-insensitive substring popup completion."""
+    combo.setEditable(True)
+    combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+    combo.completer().setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+    combo.completer().setFilterMode(Qt.MatchFlag.MatchContains)
+    combo.completer().setCompletionMode(QCompleter.CompletionMode.PopupCompletion)
 
 
 def browser_window(browser=None):

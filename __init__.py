@@ -3,13 +3,14 @@ import copy
 from threading import Event
 from aqt import gui_hooks, mw
 from aqt.operations import QueryOp
-from aqt.qt import (QAction, QCheckBox, QComboBox, QCompleter, QDialog, QDialogButtonBox,
+from aqt.qt import (QAction, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
                     QFrame, QGroupBox, QHBoxLayout, QInputDialog, QLabel, QProgressDialog,
                     QListWidget, QListWidgetItem, QMenu, QToolButton,
                     QPushButton, QScrollArea, QTimer, QVBoxLayout, QWidget, Qt)
 from aqt.utils import askUser, qconnect, showInfo, showWarning, tooltip
-from .browser_window import browser_window, prepare_dialog, save_dialog_state, track_normal_size
-from .duplicate_core import ScanCancelled
+from .browser_window import (browser_window, make_searchable_combo, prepare_dialog,
+                             save_dialog_state, track_normal_size)
+from .duplicate_core import ScanCancelled, plural
 from .scan_service import scan_collection
 from .results_ui import show_results
 from .preferences import ignore_state, settings, save_settings, recent_scans, save_recent_scan
@@ -20,12 +21,7 @@ _live_index = LiveIndex()
 _expected_add_change = False
 
 
-def searchable(combo):
-    combo.setEditable(True)
-    combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
-    combo.completer().setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
-    combo.completer().setFilterMode(Qt.MatchFlag.MatchContains)
-    combo.completer().setCompletionMode(QCompleter.CompletionMode.PopupCompletion)
+searchable = make_searchable_combo
 
 
 def set_data(combo, value):
@@ -518,8 +514,7 @@ class CheckerDialog(QDialog):
         cleared = ignore_state.clear_session()
         if cleared:
             self.changed()
-            noun = 'ignore' if len(cleared) == 1 else 'ignores'
-            tooltip(f'Cleared {len(cleared):,} session {noun}.', parent=self)
+            tooltip(f"Cleared {plural(len(cleared), 'session ignore')}.", parent=self)
 
     def reset_permanent_ignored(self):
         if ignore_state.permanent_count() and askUser('Clear all permanently ignored note-pair overlaps for this profile?', parent=self):

@@ -678,10 +678,11 @@ assert bulk_dialog.targets() == {301, 302, 305, 306}, bulk_dialog.targets()
 assert bulk_dialog.delete_button.isEnabled()
 assert bulk_dialog.delete_button.text() == 'Delete 4 notes…'
 assert '4 targeted notes' in bulk_dialog.checked_label.text() and 'will be tagged' not in bulk_dialog.checked_label.text()
-# Invalid tag text disables Tag button but leaves Delete button enabled.
+# Invalid tag text disables Tag button but leaves Delete button enabled and preserves target count.
 bulk_dialog.tag.set_text('jp::')
 assert not bulk_dialog.tag_button.isEnabled()
 assert bulk_dialog.delete_button.isEnabled()
+assert '4 targeted notes' in bulk_dialog.checked_label.text(), bulk_dialog.checked_label.text()
 bulk_dialog.tag.clear()
 # All-copies warning when Both / all sources targets all notes in alpha & gamma (2 groups), cancel leaves state unchanged.
 next_answer[0] = False
@@ -714,6 +715,11 @@ bulk_dialog.delete_button.click()
 assert len(prompts) == prompts_before, 'All-stale bulk delete must not prompt to delete 0 notes'
 assert len(messages) == messages_before + 1 and '2 notes were already deleted' in messages[-1][0], messages[-1]
 assert not bulk_dialog.groups
+assert bulk_dialog.detail_title.text() == 'All duplicates from this scan have been resolved.'
+# Later ignore-state changes from another window must not clobber the resolved empty-state heading.
+addon.ignore_state.ignore_session([(9991, 9992)])
+assert bulk_dialog.detail_title.text() == 'All duplicates from this scan have been resolved.'
+addon.ignore_state.undo_last_session()
 assert bulk_dialog.detail_title.text() == 'All duplicates from this scan have been resolved.'
 messages.clear()
 bulk_dialog.close()
