@@ -50,11 +50,14 @@ try:
     value['exclude_suspended'] = False
     result = scan_collection(col, value)
     assert result['metadata'][int(a.id)]['decks'] == ['QA Kaishi', 'QA Mining']
-    col.tags.bulk_add([a.id, b.id], 'qa_duplicate')
+    col.tags.bulk_add([a.id, b.id], 'qa_duplicate qa::nested')
     assert 'qa_duplicate' in col.get_note(a.id).tags
+    assert 'qa::nested' in col.get_note(a.id).tags
+    assert {'qa_duplicate', 'qa::nested'}.issubset(set(col.tags.all()))
     assert col.undo_status().undo
     col.undo()
     assert 'qa_duplicate' not in col.get_note(a.id).tags
+    assert 'qa::nested' not in col.get_note(a.id).tags
     value['operation'] = 'against'
     index = LiveIndex()
     index.scan(col, value, int(a.id))

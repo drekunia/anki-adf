@@ -91,8 +91,9 @@ and a Kaishi note containing `食べる` form one group with two notes.
 - **Search again…** closes the old results and reopens their search settings.
   Cancel leaves the old results closed.
 
-Results are a snapshot. Search again after editing notes. Window sizes and pane
-proportions are remembered.
+Results are a snapshot. Search again after editing notes. Window sizes,
+maximized state and pane proportions are remembered and fit to the available
+screen.
 
 ### Match statuses
 
@@ -112,21 +113,27 @@ spelling mismatches take priority over formatting differences.
 
 1. Check a group to select all its notes, or check individual notes in the note
    table. **Select visible groups** checks all currently displayed groups.
-2. Enter a tag, or leave the field empty to use **`duplicate`**. The dimmed
-   placeholder shows this default.
+2. Enter one or more space-separated tags with autocomplete from your collection
+   tags, click **▾** to multi-select collection tags (or add a brand-new tag),
+   or leave the field empty to use **`duplicate`**. The dimmed placeholder shows
+   this default.
 3. Choose a **Target**: all sources or a particular source.
 4. Enable any review categories you want to include, then click **Tag N notes**.
 
 Reading mismatches, spelling mismatches and missing readings are excluded from
 tagging unless explicitly included. Unavailable inclusion options are disabled.
 
-The summary shows checked notes, eligible targets, and new/already-tagged counts.
-Confirmation rereads current tags. Existing tags are preserved; the same tag is
-not added twice. Tags apply to the whole note and all its cards.
+The summary shows checked notes, eligible targets, and counts of notes needing
+tags vs. already having all selected tags. Confirmation rereads current tags and
+lists any brand-new tags that will be created. Existing tags are preserved;
+tags are not added twice. Tags apply to the whole note and all its cards in a
+single undoable Anki operation.
 
 **Only checked notes in visible groups qualify.** Status and note-type filters
-also restrict eligible pairs. Tag-state filters use the tag entered above and
-restrict eligible notes while retaining groups for context.
+also restrict eligible pairs. Tag-state filters use the tags entered above
+(**already-tagged** means having all selected tags; **missing tags** means
+lacking at least one) and restrict eligible notes while retaining groups for
+context.
 
 ### Ignore intentional overlaps
 

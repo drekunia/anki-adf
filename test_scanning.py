@@ -90,7 +90,9 @@ class ScanTests(unittest.TestCase):
         self.assertEqual(service.scan_collection(Collection(), config('against'), [99])['matches'], [])
 
     def test_selected_against_keeps_selected_selected_pairs(self):
-        self.assertEqual(len(service.scan_collection(Collection(), config('against'), [1, 3])['matches']), 3)
+        pairs = {(m['left_note_id'], m['right_note_id'])
+                 for m in service.scan_collection(Collection(), config('against'), [1, 3])['matches']}
+        self.assertEqual(pairs, {(1, 3), (1, 4)})
 
     def test_global_deck_intersects_source_filters(self):
         value = config()
@@ -269,6 +271,47 @@ class NewBehaviorTests(unittest.TestCase):
         self.assertNotIn('ignored_pairs', legacy_result['config'])
         self.assertNotIn(2, reads)
 
+    def test_live_new_note_in_source_b_still_finds_source_a(self):
+        col = Collection()
+        value, index = config('against'), live_service.LiveIndex()
+        index.scan(col, value, 1)
+        col.notes[5] = Note(5, {'Word': 'same', 'WordReading': 'a'}, 'Kaishi', 2)
+        result = index.scan(col, value, 5)
+        pairs = {(m['left_note_id'], m['right_note_id']) for m in result['matches']}
+        self.assertEqual(pairs, {(1, 5), (2, 5)})
+
+    def test_selected_against_cross_restricts_source_a_to_selected_notes(self):
+        col = Collection()
+        reads = []
+        original = col.get_note
+        col.get_note = lambda nid: (reads.append(nid), original(nid))[1]
+        preview = service.scan_collection(col, config('against', 'cross'), [1], preview=True)
+        self.assertEqual(preview['counts'], [1, 2])
+        self.assertEqual(preview['statistics'][0]['notes'], 1)
+        self.assertEqual(preview['statistics'][1]['notes'], 2)
+        self.assertEqual(preview['note_count'], 3)
+        self.assertNotIn(2, reads)
+        reads.clear()
+        result = service.scan_collection(col, config('against', 'cross'), [1])
+        self.assertEqual(result['note_count'], 3)
+        self.assertEqual(result['overlap'][0]['notes'], 1)
+        self.assertEqual(result['overlap'][0]['matched'], 1)
+        self.assertEqual(result['overlap'][0]['percent'], 100.0)
+        self.assertEqual(result['overlap'][1]['notes'], 2)
+        self.assertNotIn(2, reads)
+        pairs = {(m['left_note_id'], m['right_note_id']) for m in result['matches']}
+        self.assertEqual(pairs, {(1, 3), (1, 4)})
+
+    def test_selected_against_cross_same_note_type_restricts_only_source_a(self):
+        col = Collection()
+        value = config('against', 'cross')
+        value['sources'][1] = dict(value['sources'][0])
+        preview = service.scan_collection(col, value, [1], preview=True)
+        self.assertEqual(preview['counts'], [1, 2])
+        result = service.scan_collection(col, value, [1])
+        self.assertEqual([(m['left_note_id'], m['right_note_id']) for m in result['matches']], [(1, 2)])
+        self.assertEqual(result['overlap'][0]['notes'], 1)
+        self.assertEqual(result['overlap'][1]['notes'], 2)
 
 
 if __name__ == '__main__': unittest.main()
