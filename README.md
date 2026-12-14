@@ -91,8 +91,9 @@ and a Kaishi note containing `食べる` form one group with two notes.
 - **Search again…** closes the old results and reopens their search settings.
   Cancel leaves the old results closed.
 
-Results are a snapshot. Search again after editing notes. Window sizes and pane
-proportions are remembered.
+Results are a snapshot. Search again after editing notes. Window sizes,
+maximized state and pane proportions are remembered and fit to the available
+screen.
 
 ### Match statuses
 

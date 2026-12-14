@@ -4,11 +4,11 @@ from threading import Event
 from aqt import gui_hooks, mw
 from aqt.operations import QueryOp
 from aqt.qt import (QAction, QCheckBox, QComboBox, QCompleter, QDialog, QDialogButtonBox,
-                    QGroupBox, QHBoxLayout, QInputDialog, QLabel, QProgressDialog,
+                    QFrame, QGroupBox, QHBoxLayout, QInputDialog, QLabel, QProgressDialog,
                     QListWidget, QListWidgetItem, QMenu, QToolButton,
                     QPushButton, QScrollArea, QTimer, QVBoxLayout, QWidget, Qt)
 from aqt.utils import askUser, qconnect, showInfo, showWarning, tooltip
-from .browser_window import browser_window
+from .browser_window import browser_window, prepare_dialog, save_dialog_state, track_normal_size
 from .duplicate_core import ScanCancelled
 from .scan_service import scan_collection
 from .results_ui import show_results
@@ -120,8 +120,23 @@ class CheckerDialog(QDialog):
         self.all_fields = sorted({f for fields in self.models.values() for f in fields}, key=str.casefold)
         self.decks = sorted((d.name for d in mw.col.decks.all_names_and_ids()), key=str.casefold)
         self.setWindowTitle('Advanced Duplicate Finder')
-        self.resize(*settings().get('main_size', [820, 720]))
-        layout = QVBoxLayout(self)
+        saved = settings()
+        prepare_dialog(
+            self,
+            browser,
+            desired_size=saved.get('main_size'),
+            default_size=(820, 720),
+            minimum_size=(560, 420),
+            maximized=saved.get('main_maximized', False),
+            allow_minimize=False,
+        )
+        root_layout = QVBoxLayout(self)
+        self.body_scroll = QScrollArea(self)
+        self.body_scroll.setWidgetResizable(True)
+        self.body_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        body = QWidget(self.body_scroll)
+        layout = QVBoxLayout(body)
+        layout.setContentsMargins(0, 0, 0, 0)
         line = QHBoxLayout()
         self.preset = QComboBox(self)
         self.preset.addItem('Custom comparison', None)
@@ -183,14 +198,11 @@ class CheckerDialog(QDialog):
         self.mode.addItem('All combinations', 'all')
         layout.addWidget(self.mode)
         layout.addWidget(QLabel('3. Fields to compare'))
-        scroll = QScrollArea(self)
-        scroll.setWidgetResizable(True)
-        scroll.setMinimumHeight(210)
-        container = QWidget(scroll)
-        self.sources_layout = QVBoxLayout(container)
+        sources_container = QWidget(body)
+        self.sources_layout = QVBoxLayout(sources_container)
+        self.sources_layout.setContentsMargins(0, 0, 0, 0)
         self.sources_layout.addStretch()
-        scroll.setWidget(container)
-        layout.addWidget(scroll, 1)
+        layout.addWidget(sources_container, 1)
         self.add = QPushButton('Add field', self)
         layout.addWidget(self.add)
         options = QGroupBox('Text normalization', self)
@@ -235,13 +247,15 @@ class CheckerDialog(QDialog):
         mining_line.addWidget(self.mining)
         mining_line.addWidget(self.mining_preset, 1)
         layout.addLayout(mining_line)
+        self.body_scroll.setWidget(body)
+        root_layout.addWidget(self.body_scroll, 1)
         self.ready = QLabel(self)
         self.ready.setTextFormat(Qt.TextFormat.PlainText)
         self.ready.setWordWrap(True)
-        layout.addWidget(self.ready)
+        root_layout.addWidget(self.ready)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel, self)
         self.find = buttons.addButton('Find duplicates', QDialogButtonBox.ButtonRole.AcceptRole)
-        layout.addWidget(buttons)
+        root_layout.addWidget(buttons)
         self.preview_timer = QTimer(self)
         self.preview_timer.setSingleShot(True)
         self.preview_timer.setInterval(450)
@@ -494,6 +508,10 @@ class CheckerDialog(QDialog):
             clear_ignored()
             self.changed()
 
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        track_normal_size(self)
+
     def finished_dialog(self, *_):
         self.preview_timer.stop()
         if self.preview_cancel:
@@ -502,7 +520,7 @@ class CheckerDialog(QDialog):
         data['last'] = self.config()
         data['mining_warning'] = self.mining.isChecked()
         data['mining_preset'] = self.mining_preset.currentData()
-        data['main_size'] = [self.width(), self.height()]
+        data = save_dialog_state(data, self, 'main_size', 'main_maximized')
         save_settings(data)
 
 
