@@ -1,7 +1,7 @@
 # Advanced Duplicate Finder
 
 Compare note fields across Anki decks and note types, inspect matches side by
-side, and tag the notes you choose.
+side, and tag, ignore, or delete the duplicates you choose.
 
 <table>
   <tr>
@@ -18,7 +18,7 @@ side, and tag the notes you choose.
   </tr>
 </table>
 
-Scans are read-only. Tagging is optional and supports Anki's Undo.
+Scans are read-only. Tagging and deleting notes are explicit, confirmed actions that support Anki's Undo.
 
 ## Install and open
 
@@ -91,8 +91,9 @@ and a Kaishi note containing `食べる` form one group with two notes.
 - **Search again…** closes the old results and reopens their search settings.
   Cancel leaves the old results closed.
 
-Results are a snapshot. Search again after editing notes. Window sizes and pane
-proportions are remembered.
+Results are a snapshot. In-view actions (tagging, ignoring, deleting) update the
+results in place; search again after external edits or an Anki Undo. Window sizes
+and pane proportions are remembered.
 
 ### Match statuses
 
@@ -108,25 +109,50 @@ Japanese spelling/reading checks recognize `Expression`, `ExpressionReading`,
 `Word` and `WordReading`. Other field names receive text comparisons. Reading or
 spelling mismatches take priority over formatting differences.
 
-## Select and tag notes
+## Select, tag, and delete notes
 
 1. Check a group to select all its notes, or check individual notes in the note
    table. **Select visible groups** checks all currently displayed groups.
 2. Enter a tag, or leave the field empty to use **`duplicate`**. The dimmed
    placeholder shows this default.
 3. Choose a **Target**: all sources or a particular source.
-4. Enable any review categories you want to include, then click **Tag N notes**.
+4. Enable any review categories you want to include, then click **Tag N notes**
+   or **Delete N notes…**.
 
 Reading mismatches, spelling mismatches and missing readings are excluded from
-tagging unless explicitly included. Unavailable inclusion options are disabled.
+bulk tagging and bulk deletion unless explicitly included. Unavailable inclusion
+options are disabled.
 
-The summary shows checked notes, eligible targets, and new/already-tagged counts.
-Confirmation rereads current tags. Existing tags are preserved; the same tag is
-not added twice. Tags apply to the whole note and all its cards.
+The summary shows checked notes, eligible target notes, and untagged/already-tagged
+counts. Tagging confirmation rereads current tags, preserves existing tags, and
+applies to the whole note and all its cards.
 
 **Only checked notes in visible groups qualify.** Status and note-type filters
 also restrict eligible pairs. Tag-state filters use the tag entered above and
 restrict eligible notes while retaining groups for context.
+
+### Delete notes from results
+
+You can delete notes directly in any results dialog (including post-add warnings):
+
+- **Single note**: click **Delete note…** beside the Left or Right note dropdown,
+  right-click a row in the note table and choose **Delete note…**, or select a
+  row in the note table and press `Delete` (pressing `Delete` on the group tree
+  does nothing).
+- **Bulk delete**: select notes/groups, set **Target** and filters, and click
+  **Delete N notes…** in **Bulk actions** (available even if the tag field is
+  empty or contains spaces).
+
+Every deletion checks Anki live before prompting and defaults confirmation to
+**No**, showing the live note count, total card count, and how many cards have
+review history. If bulk deletion would remove all copies from one or more groups,
+the confirmation displays a warning with that group count. Notes already deleted
+externally are pruned from the results without error.
+
+Deleting a note removes all of its cards and review history through Anki's
+undoable collection operation (`Ctrl+Z` in Anki restores them) and immediately
+prunes deleted notes and resolved groups from the open results snapshot. If you
+undo a deletion in Anki, click **Search again…** to refresh the results.
 
 ### Ignore intentional overlaps
 

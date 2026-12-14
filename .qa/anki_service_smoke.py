@@ -63,6 +63,19 @@ try:
     assert len(result['matches']) == 1
     value['ignored_pairs'] = [[int(new.id), int(b.id)]]
     assert index.scan(col, value, int(new.id))['matches'] == []
-    print('PASS: real Anki temporary collection — deck/source search, normalized matching, multiple decks, any-sibling suspension, undoable tags, incremental mining index and ignore pairs', flush=True)
+    # Undoable multi-card note deletion removes all cards and restores them on Undo.
+    del value['ignored_pairs']
+    cards_before = len(a.cards())
+    assert cards_before == 2
+    col.remove_notes([a.id])
+    assert col.find_notes(f'nid:{a.id}') == []
+    assert col.undo_status().undo
+    index.invalidate()
+    assert index.scan(col, value, int(new.id))['matches'] == [
+        m for m in index.scan(col, value, int(new.id))['matches'] if int(a.id) not in (m['left_note_id'], m['right_note_id'])
+    ]
+    col.undo()
+    assert len(col.get_note(a.id).cards()) == cards_before
+    print('PASS: real Anki temporary collection — deck/source search, normalized matching, multiple decks, any-sibling suspension, undoable tags and note deletion, incremental mining index and ignore pairs', flush=True)
 finally:
     col.close()
