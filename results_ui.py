@@ -9,11 +9,12 @@ from aqt.qt import (QCheckBox, QComboBox, QDialog, QFileDialog, QGroupBox, QHBox
                     QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget, Qt)
 from aqt.utils import askUser, qconnect, showInfo, showWarning, tooltip
 from .duplicate_core import group_matches, normalize, save_report, tag_targets
-from .browser_window import browser_window
+from .browser_window import browser_window, prepare_dialog, save_dialog_state, show_dialog, track_normal_size
 from .preferences import settings, save_settings, ignore_pairs
 from .tag_logic import (TagStateFilter, canonicalize_tags, group_matches_tag_state,
                         merge_note_tags, note_matches_tag_state, partition_tag_status)
 from .tag_picker import TagPicker
+from .window_fit import scale_split
 
 STATUS = {'match': 'Exact text match', 'normalized-match': 'Normalized match',
           'reading-mismatch': 'Reading mismatch', 'spelling-mismatch': 'Spelling mismatch',
@@ -53,14 +54,25 @@ class ResultsTree(QTreeWidget):
 
 class ResultsDialog(QDialog):
     def __init__(self, result, parent=None):
-        super().__init__(browser_window(parent))
+        owner = browser_window(parent)
+        super().__init__(owner)
         self.setWindowModality(Qt.WindowModality.NonModal)
         self.result, self.groups = result, group_matches(result['matches'])
         self.checked, self.items, self.current_group = {}, [], None
         self.updating = False
+        self._applying_split = False
         self.setWindowTitle('Advanced Duplicate Finder — Results')
-        self.resize(*settings().get('results_size', [1040, 720]))
-        self.setMinimumSize(820, 540)
+        saved = settings()
+        prepare_dialog(
+            self,
+            owner,
+            desired_size=saved.get('results_size'),
+            default_size=(1040, 720),
+            minimum_size=(640, 460),
+            maximized=saved.get('results_maximized', False),
+            allow_minimize=True,
+        )
+        self._saved_split = saved.get('results_split', [400, 640])
         layout = QVBoxLayout(self)
         self.summary = QLabel(self)
         self.summary.setWordWrap(True)
@@ -150,7 +162,8 @@ class ResultsDialog(QDialog):
             qconnect(selector.currentIndexChanged, self.render_details)
         detail_layout.addWidget(self.compare, 2)
         self.splitter.addWidget(detail)
-        self.splitter.setSizes(settings().get('results_split', [400, 640]))
+        self._apply_split(self.width())
+        qconnect(self.splitter.splitterMoved, self._splitter_moved)
         layout.addWidget(self.splitter, 1)
         line = QHBoxLayout()
         check, clear = QPushButton('Select visible groups', self), QPushButton('Clear selection', self)
@@ -549,17 +562,37 @@ class ResultsDialog(QDialog):
         _open_results.discard(self)
         self.save_geometry()
 
+    def _apply_split(self, width):
+        self._applying_split = True
+        try:
+            self.splitter.setSizes(scale_split(self._saved_split, width))
+        finally:
+            self._applying_split = False
+
+    def _splitter_moved(self, *_):
+        if not self._applying_split:
+            sizes = self.splitter.sizes()
+            if sum(sizes) > 0:
+                self._saved_split = sizes
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        track_normal_size(self)
+        width = self.splitter.width() or self.width()
+        if width > 0:
+            self._apply_split(width)
+
     def save_geometry(self, *_):
-        data = settings()
-        data['results_size'] = [self.width(), self.height()]
-        data['results_split'] = self.splitter.sizes()
+        data = save_dialog_state(settings(), self, 'results_size', 'results_maximized')
+        sizes = self.splitter.sizes()
+        data['results_split'] = sizes if sum(sizes) > 0 else list(self._saved_split)
         save_settings(data)
 
 
 def show_results(result, parent=None):
     dialog = ResultsDialog(result, parent=browser_window(parent))
     mw.garbage_collect_on_dialog_finish(dialog)
-    dialog.show()
+    show_dialog(dialog)
     dialog.raise_()
     dialog.activateWindow()
 

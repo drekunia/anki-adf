@@ -9,7 +9,7 @@ import zipfile
 FILES = (
     "__init__.py", "browser_window.py", "config_model.py", "duplicate_core.py",
     "live_index.py", "preferences.py", "results_ui.py", "scan_history.py",
-    "scan_service.py", "tag_logic.py", "tag_picker.py",
+    "scan_service.py", "tag_logic.py", "tag_picker.py", "window_fit.py",
     "config.json", "manifest.json", "LICENSE", "README.md",
 )
 
