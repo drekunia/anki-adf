@@ -137,14 +137,29 @@ context.
 
 ### Ignore intentional overlaps
 
-Use **Ignore selected overlaps…** when you deliberately want to keep two notes
-with the same value. Check both notes, or their whole group, before clicking it.
+Use **Ignore selected overlaps** when you want to suppress two notes sharing the
+same value. Check both notes, or their whole group, then choose an option from
+the menu:
 
-The add-on remembers the note pair for the current profile and suppresses that
-pair across all shared values in future scans. Other pairs with the same value
-can still appear. Notes and tags remain unchanged.
+- **Ignore for this session** hides the selected note-pair overlaps immediately
+  for the current Anki profile session. Session ignores are kept in memory only,
+  never written to disk, and clear automatically when you switch profiles or
+  restart Anki.
+- **Ignore permanently…** saves the note pairs for the current profile after
+  confirmation so they stay suppressed across restarts.
 
-Use **Reset ignored overlaps…** in the setup window to clear the profile's list.
+Both modes use the same symmetric note-pair key and suppress those pairs across
+all shared values in future scans, post-Add mining warnings, and CSV exports.
+Other pairs with the same value can still appear, and notes and tags remain
+unchanged.
+
+To reverse session ignores mid-session, open **Ignore selected overlaps** and
+choose **Undo last session ignore** or **Clear session ignores**. Overlaps
+ignored in the current results window reappear immediately; rerun the scan to
+see overlaps that were already excluded before that scan ran.
+
+Use **Reset ignored overlaps** in the setup window to clear session ignores or
+permanent ignores independently.
 
 ### Export CSV
 

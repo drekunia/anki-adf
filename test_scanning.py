@@ -8,12 +8,15 @@ import tempfile
 import csv
 from threading import Event
 from duplicate_core import analyze, group_matches, normalize, ScanCancelled, tag_targets, save_report
+from ignore_state import IgnoreState
 
 # Load the service under a test-only package without executing the Anki UI entrypoint.
 package = types.ModuleType('_checker_tests')
 package.__path__ = [str(Path(__file__).parent)]
 sys.modules['_checker_tests'] = package
+import config_model
 import duplicate_core
+sys.modules['_checker_tests.config_model'] = config_model
 sys.modules['_checker_tests.duplicate_core'] = duplicate_core
 spec = importlib.util.spec_from_file_location('_checker_tests.scan_service', Path(__file__).with_name('scan_service.py'))
 service = importlib.util.module_from_spec(spec)
@@ -234,6 +237,39 @@ class NewBehaviorTests(unittest.TestCase):
         result = index.scan(col, value, 5)
         pairs = {(m['left_note_id'], m['right_note_id']) for m in result['matches']}
         self.assertEqual(pairs, {(3, 5), (4, 5)})
+
+    def test_scan_accepts_explicit_ignored_without_leaking_into_result_config(self):
+        value = config()
+        value['ignored_pairs'] = [[1, 3]]
+        result = service.scan_collection(Collection(), value, ignored=[(4, 1)])
+        pairs = {(m['left_note_id'], m['right_note_id']) for m in result['matches']}
+        self.assertNotIn((1, 3), pairs)
+        self.assertNotIn((1, 4), pairs)
+        self.assertIn((2, 3), pairs)
+        self.assertNotIn('ignored_pairs', result['config'])
+
+    def test_live_index_respects_combined_permanent_and_session_ignores_without_rebuilding_snapshot(self):
+        col = Collection()
+        value, index = config('against'), live_service.LiveIndex()
+        persisted = [[3, 5]]
+        state = IgnoreState(load_permanent=lambda: list(persisted))
+        index.scan(col, value, 1, ignored=state.effective_pairs())
+        original = col.get_note
+        reads = []
+        col.get_note = lambda nid: (reads.append(nid), original(nid))[1]
+        col.notes[5] = Note(5, {'Expression': 'same', 'ExpressionReading': 'a'}, 'Kiku', 1)
+        state.ignore_session([(4, 5)])
+        result = index.scan(col, value, 5, ignored=state.effective_pairs())
+        self.assertEqual(result['matches'], [])
+        self.assertNotIn('ignored_pairs', result['config'])
+        # Changing ignored pairs (explicit or legacy config key) must not rebuild the full snapshot.
+        self.assertNotIn(2, reads)
+        reads.clear()
+        legacy = dict(value, ignored_pairs=[[3, 5]])
+        legacy_result = index.scan(col, legacy, 5)
+        self.assertEqual({(m['left_note_id'], m['right_note_id']) for m in legacy_result['matches']}, {(4, 5)})
+        self.assertNotIn('ignored_pairs', legacy_result['config'])
+        self.assertNotIn(2, reads)
 
     def test_live_new_note_in_source_b_still_finds_source_a(self):
         col = Collection()
