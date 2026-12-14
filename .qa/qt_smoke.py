@@ -20,7 +20,15 @@ col.models = types.SimpleNamespace(all=lambda: [
     {'name': 'Kiku', 'flds': [{'name': 'Expression'}, {'name': 'ExpressionReading'}]},
     {'name': 'Kaishi', 'flds': [{'name': 'Word'}, {'name': 'WordReading'}]}])
 col.decks.all_names_and_ids = lambda: [types.SimpleNamespace(name='A'), types.SimpleNamespace(name='B')]
-col.tags = types.SimpleNamespace(bulk_add=lambda ids, tag: [col.notes[nid].tags.append(tag) for nid in ids if tag not in col.notes[nid].tags])
+col.tags = types.SimpleNamespace(
+    all=lambda: sorted({t for n in col.notes.values() for t in n.tags} | {'Review::JP', 'dup::kanji', 'my_tag_old'}),
+    bulk_add=lambda ids, tag_str: [
+        col.notes[nid].tags.append(t)
+        for nid in ids
+        for t in tag_str.split()
+        if t.casefold() not in {existing.casefold() for existing in col.notes[nid].tags}
+    ],
+)
 configuration = {'last': fixture.config(), 'presets': {'Demo': fixture.config()}, 'default_preset': 'Demo'}
 mw = QtWidgets.QMainWindow()
 mw.col = col
@@ -39,7 +47,7 @@ aqt = types.ModuleType('aqt')
 aqt.__path__ = []
 aqt.mw = mw
 aqt.dialogs = types.SimpleNamespace(open=lambda name, _: browser)
-aqt.gui_hooks = types.SimpleNamespace(profile_will_close=[], browser_menus_did_init=[], add_cards_did_add_note=[], operation_did_execute=[])
+aqt.gui_hooks = types.SimpleNamespace(profile_will_close=[], browser_menus_did_init=[], add_cards_did_add_note=[], operation_did_execute=[], sync_did_finish=[])
 qt = types.ModuleType('aqt.qt')
 for module in (QtWidgets, QtGui, QtCore):
     for name in dir(module): setattr(qt, name, getattr(module, name))
@@ -129,15 +137,101 @@ assert results.parentWidget() is browser
 assert results.tree.columnCount() == 5 and results.notes.columnCount() == 7
 assert len(results.note_views) == 2 and 'Expression' in results.note_views[0].toPlainText() or 'Word' in results.note_views[0].toPlainText()
 assert results.tag.text() == ''
-assert results.tag.placeholderText() == 'duplicate'
-assert results.effective_tag() == 'duplicate'
-results.tag.setText('custom')
-assert results.effective_tag() == 'custom'
-results.tag.clear()
+assert results.tag.line_edit.placeholderText() == 'duplicate'
+assert results.tag.effective_tags() == ['duplicate']
+assert results.tag.collection_tags() == ['dup::kanji', 'duplicate', 'my_tag_old', 'Review::JP']
+# Per-token autocomplete via real Qt event pipeline on the completer popup (Down+Return, Tab, Space, unhighlighted Return).
+results.tag.line_edit.setText('dup::kanji rev')
+results.tag.line_edit.setCursorPosition(len('dup::kanji rev'))
+results.tag.line_edit.textEdited.emit(results.tag.line_edit.text())
+popup = results.tag.line_edit._completer.popup()
+assert popup.isVisible()
+assert results.tag.line_edit._completer.completionCount() == 1
+assert results.tag.line_edit._completer.currentCompletion() == 'Review::JP'
+QtWidgets.QApplication.sendEvent(popup, QtGui.QKeyEvent(QtCore.QEvent.Type.KeyPress, QtCore.Qt.Key.Key_Down, QtCore.Qt.KeyboardModifier.NoModifier))
+QtWidgets.QApplication.sendEvent(popup, QtGui.QKeyEvent(QtCore.QEvent.Type.KeyPress, QtCore.Qt.Key.Key_Return, QtCore.Qt.KeyboardModifier.NoModifier))
+assert results.tag.text() == 'dup::kanji Review::JP '
+assert results.tag.effective_tags() == ['dup::kanji', 'Review::JP']
+# Tab accepts the top completion through the popup event filter even without Down arrow.
+results.tag.line_edit.setText('kanj')
+results.tag.line_edit.setCursorPosition(4)
+results.tag.line_edit.textEdited.emit('kanj')
+assert popup.isVisible()
+QtWidgets.QApplication.sendEvent(popup, QtGui.QKeyEvent(QtCore.QEvent.Type.KeyPress, QtCore.Qt.Key.Key_Tab, QtCore.Qt.KeyboardModifier.NoModifier))
+assert results.tag.text() == 'dup::kanji '
+# Typing a brand-new tag that is a prefix of a collection tag: unhighlighted Return or Space never overwrites it.
+results.tag.line_edit.setText('my_tag')
+results.tag.line_edit.setCursorPosition(len('my_tag'))
+results.tag.line_edit.textEdited.emit('my_tag')
+assert popup.isVisible()
+QtWidgets.QApplication.sendEvent(popup, QtGui.QKeyEvent(QtCore.QEvent.Type.KeyPress, QtCore.Qt.Key.Key_Return, QtCore.Qt.KeyboardModifier.NoModifier))
+assert not popup.isVisible()
+assert results.tag.text() == 'my_tag'
+assert results.isVisible()
+results.tag.line_edit.textEdited.emit('my_tag')
+assert popup.isVisible()
+QtWidgets.QApplication.sendEvent(popup, QtGui.QKeyEvent(QtCore.QEvent.Type.KeyPress, QtCore.Qt.Key.Key_Space, QtCore.Qt.KeyboardModifier.NoModifier, ' '))
+assert not popup.isVisible()
+assert results.tag.text() == 'my_tag '
+assert results.tag.effective_tags() == ['my_tag']
+# Pressing Enter when popup is closed does not close dialog or trigger tagging.
+QtWidgets.QApplication.sendEvent(results.tag.line_edit, QtGui.QKeyEvent(QtCore.QEvent.Type.KeyPress, QtCore.Qt.Key.Key_Return, QtCore.Qt.KeyboardModifier.NoModifier))
+assert results.isVisible()
+# Checkable popover: refreshes fresh tags on open, flips/clamps within screen geometry, syncs live both ways, supports inline Add and Clear.
+col.notes[2].tags.append('opened_fresh_tag')
+screen_rect = QtGui.QGuiApplication.primaryScreen().availableGeometry()
+results.move(screen_rect.left(), max(screen_rect.top(), screen_rect.bottom() - results.height() + 1))
+app.processEvents()
+results.tag.open_popover()
+popover = results.tag._popover
+assert popover.isVisible()
+assert 'opened_fresh_tag' in results.tag.collection_tags()
+assert screen_rect.contains(popover.frameGeometry()), (popover.frameGeometry(), screen_rect)
+assert popover.list_widget.item(0).text() == 'my_tag (new)'
+assert popover.list_widget.item(0).checkState() == QtCore.Qt.CheckState.Checked
+review_item = next(popover.list_widget.item(i) for i in range(popover.list_widget.count()) if popover.list_widget.item(i).data(popover.ROLE) == 'Review::JP')
+review_item.setCheckState(QtCore.Qt.CheckState.Checked)
+assert results.tag.effective_tags() == ['my_tag', 'Review::JP']
+# Programmatic line-edit update refreshes open popover live.
+results.tag.set_text('my_tag dup::kanji')
+kanji_item = next(popover.list_widget.item(i) for i in range(popover.list_widget.count()) if popover.list_widget.item(i).data(popover.ROLE) == 'dup::kanji')
+assert kanji_item.checkState() == QtCore.Qt.CheckState.Checked
+popover.filter_edit.setText('brand_new_popover')
+assert popover.add_button.isVisible()
+assert screen_rect.contains(popover.frameGeometry()), (popover.frameGeometry(), screen_rect)
+assert popover.clear_button.geometry().bottom() < popover.height()
+popover.add_button.click()
+assert 'brand_new_popover' in results.tag.effective_tags()
+popover.clear_button.click()
+assert results.tag.text() == ''
+assert results.tag.effective_tags() == ['duplicate']
+popover.hide()
+col.notes[2].tags.remove('opened_fresh_tag')
+results.refresh_collection_tags()
+# Mid-typing malformed hierarchy holds prior tag-state filter steady (no flicker), disables Tag button, and shows inline hint.
 results.set_checks(True)
+results.tags.setCurrentIndex(1)  # Only already-tagged notes
+results.tag.set_text('jp:')
+assert results.items[0].isHidden()
+results.tag.set_text('jp::')
+assert not results.tag_button.isEnabled()
+assert 'Invalid tag: "jp::"' in results.checked_label.text()
+assert results.items[0].isHidden()
+results.tag.clear()
+results.tags.setCurrentIndex(0)
 assert results.tag_button.isEnabled()
 assert results.targets() == {1, 3, 4}, results.targets()
 assert '1 already tagged' in results.checked_label.text()
+# Multi-tag partition: note 1 has only 'duplicate', so with ['duplicate', 'Review::JP'] all 3 notes need updating.
+results.tag.set_text('duplicate review::jp')
+assert results.tag.effective_tags() == ['duplicate', 'Review::JP']
+assert '3 to update, 0 already have all' in results.checked_label.text()
+results.tags.setCurrentIndex(2)  # Only notes missing tags
+assert results.targets() == {1, 3, 4}
+results.tags.setCurrentIndex(1)  # Only already-tagged notes
+assert results.targets() == set()
+results.tags.setCurrentIndex(0)
+results.tag.clear()
 assert results.note_choices[0].currentText().split(' · ')[0] != results.note_choices[1].currentText().split(' · ')[0]
 results.tags.setCurrentIndex(2)
 assert results.targets() == {3, 4}
@@ -173,9 +267,32 @@ assert export_path.exists()
 assert results.export_status.isVisible()
 assert not notices, 'CSV export must use inline feedback instead of a tooltip'
 export_path.unlink()
+prompts = []
+real_ask = result_module.askUser
+result_module.askUser = lambda msg, **kwargs: (prompts.append(msg), True)[1]
+results.tag.set_text('duplicate brand_new')
 results.tag_notes()
-assert 'duplicate' in col.notes[3].tags
+assert 'duplicate' in col.notes[3].tags and 'brand_new' in col.notes[3].tags
+assert 'New tag to be created: brand_new' in prompts[-1]
+assert results.tag.text() == 'duplicate brand_new'
+assert 'brand_new' in results.tag.collection_tags()
 assert notices[-1]['parent'] is results
+# Collection tag hook and sync_did_finish refresh open ResultsDialog; closed collection clears stale tags safely.
+col.notes[2].tags.append('external_added_tag')
+for hook in aqt.gui_hooks.operation_did_execute:
+    hook(types.SimpleNamespace(tag=True, note=False, card=False, deck=False, notetype=False, note_text=False, config=False), None)
+assert 'external_added_tag' in results.tag.collection_tags()
+col.notes[2].tags.append('synced_tag')
+for hook in aqt.gui_hooks.sync_did_finish:
+    hook()
+assert 'synced_tag' in results.tag.collection_tags()
+mw.col = None
+results.refresh_collection_tags()
+assert results.tag.collection_tags() == []
+mw.col = col
+results.refresh_collection_tags()
+assert 'synced_tag' in results.tag.collection_tags()
+result_module.askUser = real_ask
 # Search again closes old results before opening settings, including when canceled.
 real_checker = addon.CheckerDialog
 captured = []
@@ -198,10 +315,12 @@ assert not results.targets() and results.parentWidget() is browser
 assert results.side.count() == 3 and not results.export_status.isVisible()
 assert configuration['profiles']['QA']['history'][0]['config']['operation'] == 'within'
 addon.CheckerDialog = real_checker
-# Empty scans clear old notes, choices and detail panes without replacing the window.
+# Empty scans clear old notes, choices, tag picker and detail panes without replacing the window.
 scanned = results.result
+results.tag.set_text('stale_tag')
 empty = dict(scanned, matches=[], metadata={})
 results.replace_result(empty)
+assert results.tag.text() == ''
 assert not results.groups and results.notes.topLevelItemCount() == 0
 assert all(choice.count() == 0 for choice in results.note_choices)
 results.replace_result(scanned)
@@ -211,6 +330,11 @@ assert not results.groups
 assert configuration['profiles']['QA']['ignored_pairs']
 assert not messages, messages
 results.close()
+assert results not in result_module._open_results
+col.notes[2].tags.append('after_close_tag')
+for hook in aqt.gui_hooks.operation_did_execute:
+    hook(types.SimpleNamespace(tag=True, note=False, card=False, deck=False, notetype=False, note_text=False, config=False), None)
+assert 'after_close_tag' not in results.tag.collection_tags()
 checker.close()
 opened = []
 addon.CheckerDialog = lambda owner, initial_config=None: types.SimpleNamespace(exec=lambda: (opened.append(owner), 0)[1])
