@@ -5,25 +5,23 @@ from datetime import datetime
 import aqt
 from aqt import gui_hooks, mw
 from aqt.operations import CollectionOp, QueryOp
-from aqt.qt import (QCheckBox, QComboBox, QCompleter, QDialog, QFileDialog, QGroupBox,
+from aqt.qt import (QCheckBox, QComboBox, QDialog, QFileDialog, QGroupBox,
                     QHBoxLayout, QLabel, QLineEdit, QMenu, QPushButton, QSpinBox, QSplitter,
                     QTextBrowser, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget, Qt)
 from aqt.utils import askUser, qconnect, showInfo, showWarning, tooltip
-from .deck_move import execute_deck_move, normal_decks, plan_deck_move
-from .duplicate_core import (group_matches, groups_losing_all_notes, normalize,
-                             prune_deleted_notes, save_report, tag_targets)
-from .browser_window import browser_window, prepare_dialog, save_dialog_state, show_dialog, track_normal_size
+from .deck_move import (MovePlanStatus, execute_deck_move, format_move_confirmation,
+                        format_move_noop, normal_decks, plan_deck_move)
+from .duplicate_core import (bulk_targets, group_matches, groups_losing_all_notes, normalize,
+                             plural, prune_deleted_notes, save_report)
+from .browser_window import (browser_window, make_searchable_combo, prepare_dialog,
+                             save_dialog_state, show_dialog, track_normal_size)
 from .ignore_state import extract_checked_pairs, partition_restored_pairs
 from .preferences import ignore_state, settings, save_settings
+from .scan_service import inspect_notes_for_deletion
 from .tag_logic import (TagStateFilter, canonicalize_tags, group_matches_tag_state,
                         merge_note_tags, note_matches_tag_state, partition_tag_status)
 from .tag_picker import TagPicker
 from .window_fit import scale_split
-
-try:
-    from anki.errors import NotFoundError
-except ImportError:
-    NotFoundError = KeyError
 
 STATUS = {'match': 'Exact text match', 'normalized-match': 'Normalized match',
           'reading-mismatch': 'Reading mismatch', 'spelling-mismatch': 'Spelling mismatch',
@@ -31,10 +29,6 @@ STATUS = {'match': 'Exact text match', 'normalized-match': 'Normalized match',
 REVIEW = {'reading-mismatch', 'spelling-mismatch', 'missing-reading'}
 ROLE = Qt.ItemDataRole.UserRole
 _open_results = set()
-
-
-def _plural(count, singular, plural=None):
-    return f"{count:,} {singular if count == 1 else (plural or singular + 's')}"
 
 
 def added(nid):
@@ -108,7 +102,7 @@ class ResultsDialog(QDialog):
         self.stats.setWordWrap(True)
         layout.addWidget(self.stats)
         hint = QLabel('Click a group or note to show it in Browse. Checking a group selects its notes. '
-                      'Details, decks and tags are a scan snapshot; deletions support Anki Undo, and rerunning refreshes after edits or Undo.', self)
+                      'Details, decks and tags are a scan snapshot; tagging, moves and deletions support Anki Undo, and rerunning refreshes after edits or Undo.', self)
         hint.setWordWrap(True)
         layout.addWidget(hint)
         line = QHBoxLayout()
@@ -250,11 +244,7 @@ class ResultsDialog(QDialog):
         bulk_layout.addLayout(line)
         line = QHBoxLayout()
         self.deck = QComboBox(self)
-        self.deck.setEditable(True)
-        self.deck.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
-        self.deck.completer().setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
-        self.deck.completer().setFilterMode(Qt.MatchFlag.MatchContains)
-        self.deck.completer().setCompletionMode(QCompleter.CompletionMode.PopupCompletion)
+        make_searchable_combo(self.deck)
         self.deck.lineEdit().setPlaceholderText('Choose or enter destination deck…')
         self.refresh_decks(preserve_text=False)
         self.move_button = QPushButton('Move 0 notes', self)
@@ -315,6 +305,7 @@ class ResultsDialog(QDialog):
         self._last_valid_effective_tags = self.tag.effective_tags()
         self.refresh_collection_tags()
         self._apply_ignore_state()
+        self._had_initial_groups = bool(self.result['matches'])
         self.populate()
 
     def _clear_details(self, title):
@@ -444,7 +435,7 @@ class ResultsDialog(QDialog):
         self.updating = False
         self.filter()
         if not self.groups:
-            self._clear_details('All duplicates from this scan have been resolved.' if preserve else 'No duplicates found in this scan. Try a broader scope or different fields.')
+            self._clear_details('All duplicates from this scan have been resolved.' if (preserve or self._had_initial_groups) else 'No duplicates found in this scan. Try a broader scope or different fields.')
             return
         visible_items = [self.tree.topLevelItem(i) for i in range(self.tree.topLevelItemCount()) if not self.tree.topLevelItem(i).isHidden()]
         if not visible_items:
@@ -469,6 +460,7 @@ class ResultsDialog(QDialog):
         self.raw_matches = list(result['matches'])
         self.base_statistics = self._extract_base_statistics(result)
         self._apply_ignore_state()
+        self._had_initial_groups = bool(self.result['matches'])
         self.search.clear()
         self.tag.clear()
         self.refresh_collection_tags()
@@ -620,7 +612,7 @@ class ResultsDialog(QDialog):
             matches = [m for m in group['matches']
                        if (not kind or ('same' if m['left_model'] == m['right_model'] else 'cross') == kind)
                        and (not status or m['status'] == status or status == 'review' and m['status'] in REVIEW)]
-            ids.update(checked.intersection(tag_targets(matches,
+            ids.update(checked.intersection(bulk_targets(matches,
                 include_reading=self.review_options['reading-mismatch'].isChecked(),
                 include_spelling=self.review_options['spelling-mismatch'].isChecked(),
                 include_missing=self.review_options['missing-reading'].isChecked(), only_source=self.side.currentData())))
@@ -661,14 +653,14 @@ class ResultsDialog(QDialog):
         parsed = self.tag.parsed()
         groups = len(self.checked_groups())
         checked = len({nid for _, selected in self.checked_groups() for nid in selected})
-        self.tag_button.setText(f'Tag {len(ids):,} notes')
-        self.move_button.setText(f'Move {len(ids):,} notes')
+        self.tag_button.setText(f"Tag {plural(len(ids), 'note')}")
+        self.move_button.setText(f"Move {plural(len(ids), 'note')}")
         self.move_button.setEnabled(bool(ids) and bool(self.deck.currentText().strip()))
-        self.delete_button.setText(f"Delete {_plural(len(ids), 'note')}…")
+        self.delete_button.setText(f"Delete {plural(len(ids), 'note')}…")
         self.delete_button.setEnabled(bool(ids))
         if not parsed.is_valid:
             bad = ', '.join(f'"{t}"' for t in parsed.invalid_tags)
-            self.checked_label.setText(f'{groups:,} groups selected · {checked:,} notes checked · Invalid tag: {bad} (empty :: segment)')
+            self.checked_label.setText(f'{groups:,} groups selected · {checked:,} notes checked · {len(ids):,} targeted notes · Invalid tag: {bad} (empty :: segment)')
             self.tag_button.setEnabled(False)
             return
         effective = parsed.effective_tags
@@ -712,8 +704,7 @@ class ResultsDialog(QDialog):
             return
         added = ignore_state.ignore_session(pairs)
         if added:
-            noun = 'overlap' if len(added) == 1 else 'overlaps'
-            tooltip(f'Ignored {len(added):,} {noun} for this session.', parent=self)
+            tooltip(f"Ignored {plural(len(added), 'overlap')} for this session.", parent=self)
 
     def ignore_selected_permanently(self):
         pairs = extract_checked_pairs(self.checked_groups())
@@ -734,30 +725,27 @@ class ResultsDialog(QDialog):
             return
         in_snapshot, excluded_before = partition_restored_pairs(restored, self.raw_matches)
         if excluded_before:
-            noun = 'overlap' if len(restored) == 1 else 'overlaps'
             tooltip(
-                f'Undid {len(restored):,} session-ignored {noun}. '
+                f"Undid {plural(len(restored), 'session-ignored overlap')}. "
                 'Rerun the scan to show overlaps excluded before this scan.',
                 parent=self,
             )
         else:
-            noun = 'overlap' if len(in_snapshot) == 1 else 'overlaps'
-            tooltip(f'Restored {len(in_snapshot):,} session-ignored {noun}.', parent=self)
+            tooltip(f"Restored {plural(len(in_snapshot), 'session-ignored overlap')}.", parent=self)
 
     def clear_session_ignores(self):
         cleared = ignore_state.clear_session()
         if not cleared:
             return
         _, excluded_before = partition_restored_pairs(cleared, self.raw_matches)
-        noun = 'ignore' if len(cleared) == 1 else 'ignores'
         if excluded_before:
             tooltip(
-                f'Cleared {len(cleared):,} session {noun}. '
+                f"Cleared {plural(len(cleared), 'session ignore')}. "
                 'Rerun the scan to show overlaps excluded before this scan.',
                 parent=self,
             )
         else:
-            tooltip(f'Cleared {len(cleared):,} session {noun}.', parent=self)
+            tooltip(f"Cleared {plural(len(cleared), 'session ignore')}.", parent=self)
 
     def export(self):
         path, _ = QFileDialog.getSaveFileName(self, 'Export comparisons', 'anki_duplicates.csv', 'CSV files (*.csv)')
@@ -837,21 +825,6 @@ class ResultsDialog(QDialog):
         if not requested:
             return
         def start():
-            def inspect(col):
-                live, missing = [], []
-                cards_count, reviewed_count = 0, 0
-                for nid in requested:
-                    try:
-                        note = col.get_note(nid)
-                    except (NotFoundError, KeyError):
-                        missing.append(nid)
-                        continue
-                    cards = note.cards()
-                    live.append(nid)
-                    cards_count += len(cards)
-                    reviewed_count += sum(1 for card in cards if getattr(card, 'reps', 0) > 0)
-                return {'live': live, 'missing': missing, 'cards': cards_count, 'reviewed': reviewed_count}
-
             def confirm(info):
                 live, missing = info['live'], info['missing']
                 full_groups = 0
@@ -864,25 +837,25 @@ class ResultsDialog(QDialog):
                     self._prune_deleted(missing)
                     self.populate(preserve=True)
                     if not live:
-                        showInfo(f"{_plural(len(missing), 'note was', 'notes were')} already deleted in Anki. Removed from these results.", parent=self)
+                        showInfo(f"{plural(len(missing), 'note was', 'notes were')} already deleted in Anki. Removed from these results.", parent=self)
                         return
                 live_count, card_count, reviewed_count = len(live), info['cards'], info['reviewed']
-                lines = [f"Delete {_plural(live_count, 'note')} ({_plural(card_count, 'card')}, {reviewed_count:,} with review history)?"]
+                lines = [f"Delete {plural(live_count, 'note')} ({plural(card_count, 'card')}, {reviewed_count:,} with review history)?"]
                 if missing:
-                    lines.append(f"{_plural(len(missing), 'note was', 'notes were')} already deleted and removed from these results.")
+                    lines.append(f"{plural(len(missing), 'note was', 'notes were')} already deleted and removed from these results.")
                 if full_groups:
-                    lines.append(f"Warning: this will delete ALL copies in {_plural(full_groups, 'group')}, leaving 0 notes for those values.")
+                    lines.append(f"Warning: this will delete ALL copies in {plural(full_groups, 'group')}, leaving 0 notes for those values.")
                 lines.append('All cards and review history for deleted notes will be removed. Undo is available in Anki.')
                 if not askUser('\n'.join(lines), parent=self, defaultno=True):
                     return
                 def success(_):
                     self._prune_deleted(live)
                     self.populate(preserve=True)
-                    tooltip(f"Deleted {_plural(live_count, 'note')}.", parent=self)
+                    tooltip(f"Deleted {plural(live_count, 'note')}.", parent=self)
                 CollectionOp(parent=self, op=lambda col: col.remove_notes(live)).success(success).failure(
                     lambda exc: showWarning(f'Could not delete notes:\n{exc}', parent=self)).run_in_background()
 
-            QueryOp(parent=self, op=inspect, success=confirm).failure(
+            QueryOp(parent=self, op=lambda col: inspect_notes_for_deletion(col, requested), success=confirm).failure(
                 lambda exc: showWarning(f'Could not inspect target notes:\n{exc}', parent=self)).run_in_background()
 
         self._after_browser_saved(start)
@@ -892,39 +865,18 @@ class ResultsDialog(QDialog):
         if not ids or not raw_deck:
             return
         def confirm(plan):
-            if plan.status == 'invalid':
+            if plan.status == MovePlanStatus.INVALID:
                 showWarning(plan.error, parent=self)
                 return
-            if plan.status == 'no_notes':
+            if plan.status == MovePlanStatus.NO_NOTES:
                 showInfo('Targeted notes no longer exist in Anki. Rerun the scan to refresh results.', parent=self)
                 return
-            deck_name = plan.deck_name
-            if plan.status == 'noop':
-                if plan.already_in_deck_cards:
-                    lines = [f"All {_plural(plan.already_in_deck_cards, 'card')} of the targeted notes are already in '{deck_name}'. Nothing to move."]
-                else:
-                    lines = ['The targeted notes have no cards to move.']
-                skipped = plan.skipped_deleted_notes
-                if skipped:
-                    verb = 'no longer exists and was' if skipped == 1 else 'no longer exist and were'
-                    lines.append(f"{_plural(skipped, 'targeted note')} {verb} skipped.")
-                showInfo('\n'.join(lines), parent=self)
+            if plan.status == MovePlanStatus.NOOP:
+                showInfo(format_move_noop(plan), parent=self)
                 return
             cards_count = len(plan.card_ids)
             notes_count = len(plan.moving_note_ids)
-            lines = [f"Move {_plural(cards_count, 'card')} (from {_plural(notes_count, 'note')}) to '{deck_name}'?"]
-            if plan.already_in_deck_cards:
-                lines.append(f"{_plural(plan.already_in_deck_cards, 'card')} already in '{deck_name}' will be skipped.")
-            if plan.filtered_deck_cards:
-                lines.append(f"{_plural(plan.filtered_deck_cards, 'card')} will be removed from a filtered deck.")
-            skipped = plan.skipped_deleted_notes
-            if skipped:
-                verb = 'no longer exists' if skipped == 1 else 'no longer exist'
-                lines.append(f"{_plural(skipped, 'targeted note')} {verb} and will be skipped.")
-            if plan.creates_deck:
-                lines.append(f"Deck '{deck_name}' does not exist yet and will be created.")
-            lines.append("All sibling cards of each targeted note will move together. Undo is available in Anki.")
-            if not askUser('\n'.join(lines), parent=self):
+            if not askUser(format_move_confirmation(plan), parent=self):
                 return
             def success(_):
                 final_deck = plan.deck_name
@@ -935,7 +887,7 @@ class ResultsDialog(QDialog):
                 self.refresh_notes_decks()
                 self.filter()
                 self.render_details()
-                tooltip(f"Moved {_plural(cards_count, 'card')} (from {_plural(notes_count, 'note')}) to '{final_deck}'.", parent=self)
+                tooltip(f"Moved {plural(cards_count, 'card')} (from {plural(notes_count, 'note')}) to '{final_deck}'.", parent=self)
             CollectionOp(parent=self, op=lambda col: execute_deck_move(col, plan)).success(success).failure(
                 lambda exc: showWarning(f'Could not move cards:\n{exc}', parent=self)).run_in_background()
         QueryOp(parent=self, op=lambda col: plan_deck_move(col, ids, raw_deck), success=confirm).failure(

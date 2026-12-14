@@ -1,6 +1,7 @@
 """Read-only collection access for scans and configuration previews."""
 
 from .config_model import strip_ignored_pairs
+from .deck_move import NotFoundError
 from .duplicate_core import ScanCancelled, analyze, normalize
 from datetime import datetime, timezone
 
@@ -114,3 +115,20 @@ def scan_collection(col, config, selected_ids=(), cancel=None, progress=None, pr
     return {"note_count": len(notes), "matches": matches, "fields": fields, "metadata": metadata,
             "config": strip_ignored_pairs(config), "statistics": statistics, "overlap": overlap,
             "scanned_at": datetime.now(timezone.utc).isoformat()}
+
+
+def inspect_notes_for_deletion(col, note_ids):
+    """Inspect live notes, cards, and review history counts before deletion."""
+    live, missing = [], []
+    cards_count, reviewed_count = 0, 0
+    for nid in note_ids:
+        try:
+            note = col.get_note(nid)
+        except (NotFoundError, KeyError):
+            missing.append(nid)
+            continue
+        cards = note.cards()
+        live.append(nid)
+        cards_count += len(cards)
+        reviewed_count += sum(1 for card in cards if getattr(card, 'reps', 0) > 0)
+    return {'live': live, 'missing': missing, 'cards': cards_count, 'reviewed': reviewed_count}

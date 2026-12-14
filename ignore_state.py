@@ -1,5 +1,10 @@
 """Pure-Python management for permanent and session-only note-pair overlaps."""
 
+if __package__:
+    from .duplicate_core import recompute_overlap
+else:
+    from duplicate_core import recompute_overlap
+
 
 def normalize_pair(pair):
     left, right = pair
@@ -30,18 +35,6 @@ def filter_matches(matches, ignored_pairs):
     if not ignored:
         return list(matches)
     return [match for match in matches if match_pair(match) not in ignored]
-
-
-def recompute_overlap(matches, metadata, statistics):
-    """Compute per-source matched counts and percentages from active matches."""
-    affected = {match[f"{side}_note_id"] for match in matches for side in ("left", "right")}
-    overlap = []
-    for index, stat in enumerate(statistics or ()):
-        total = stat["notes"]
-        matched = sum(index in metadata.get(nid, {}).get("sources", ()) for nid in affected)
-        overlap.append({"notes": total, "matched": matched,
-                        "percent": 100 * matched / total if total else 0})
-    return overlap
 
 
 def partition_restored_pairs(restored_pairs, raw_matches):

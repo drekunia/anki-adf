@@ -1,7 +1,7 @@
 # Advanced Duplicate Finder
 
 Compare note fields across Anki decks and note types, inspect matches side by
-side, and tag, ignore, or delete the duplicates you choose.
+side, and tag, move, ignore, or delete the duplicates you choose.
 
 <table>
   <tr>
@@ -18,13 +18,18 @@ side, and tag, ignore, or delete the duplicates you choose.
   </tr>
 </table>
 
-Scans are read-only. Tagging and deleting notes are explicit, confirmed actions that support Anki's Undo.
+Scans are read-only. Tagging, moving, and deleting notes are explicit, confirmed actions that support Anki's Undo.
 
 ## Install and open
 
-If installing from source, copy the project into
-`addons21/anki-adf/`, with `__init__.py` directly inside that
-folder. You can locate add-on folders through **Tools → Add-ons → View Files**.
+Requires **Anki 23.10+**.
+
+- **From a release package**: double-click the `.ankiaddon` file, or open
+  **Tools → Add-ons → Install from file…** in Anki and select it.
+- **From source**: copy the project into `addons21/anki-adf/`, with
+  `__init__.py` directly inside that folder (locate add-on folders through
+  **Tools → Add-ons → View Files**).
+
 Restart Anki after installing or updating.
 
 Open **Browse → Notes → Advanced Duplicate Finder**, or choose **Advanced
@@ -74,8 +79,9 @@ never compared with itself.
 | Source A | Kiku → Expression |
 | Source B | Kaishi → Word |
 
-Optionally choose a deck for each source. The selected Kiku notes must pass
-Source A's filters to participate.
+Optionally choose a deck for each source. In **Two fields** mode with *Selected
+notes — compare against collection*, **Source A** only scans the selected notes,
+which must also pass Source A's filters to participate.
 
 ## Read the results
 
@@ -91,7 +97,7 @@ and a Kaishi note containing `食べる` form one group with two notes.
 - **Search again…** closes the old results and reopens their search settings.
   Cancel leaves the old results closed.
 
-Results are a snapshot. In-view actions (tagging, ignoring, deleting) update the
+Results are a snapshot. In-view actions (tagging, moving, ignoring, deleting) update the
 results in place; search again after external edits or an Anki Undo. Window
 sizes, maximized state and pane proportions are remembered and fit to the
 available screen.
@@ -110,7 +116,7 @@ Japanese spelling/reading checks recognize `Expression`, `ExpressionReading`,
 `Word` and `WordReading`. Other field names receive text comparisons. Reading or
 spelling mismatches take priority over formatting differences.
 
-## Select, tag, and delete notes
+## Select, tag, move, and delete notes
 
 1. Check a group to select all its notes, or check individual notes in the note
    table. **Select visible groups** checks all currently displayed groups.
@@ -119,12 +125,12 @@ spelling mismatches take priority over formatting differences.
    or leave the field empty to use **`duplicate`**. The dimmed placeholder shows
    this default.
 3. Choose a **Target**: all sources or a particular source.
-4. Enable any review categories you want to include, then click **Tag N notes**
-   or **Delete N notes…**.
+4. Enable any review categories you want to include, then click **Tag N notes**,
+   **Move N notes**, or **Delete N notes…**.
 
 Reading mismatches, spelling mismatches and missing readings are excluded from
-bulk tagging and bulk deletion unless explicitly included. Unavailable inclusion
-options are disabled.
+bulk tagging, bulk moving, and bulk deletion unless explicitly included.
+Unavailable inclusion options are disabled.
 
 The summary shows checked notes, eligible targets, and counts of notes needing
 tags vs. already having all selected tags. Tagging confirmation rereads current
@@ -137,6 +143,23 @@ also restrict eligible pairs. Tag-state filters use the tags entered above
 (**already-tagged** means having all selected tags; **missing tags** means
 lacking at least one) and restrict eligible notes while retaining groups for
 context.
+
+### Move notes to another deck
+
+1. Select notes/groups and set **Target** and filters as above.
+2. Choose an existing normal deck from **Deck** or type a new deck or subdeck
+   path (`Parent::Child`), then click **Move N notes** (available even if the
+   tag field is empty or invalid).
+
+Filtered decks are excluded as move destinations, including creating a subdeck
+under a filtered deck. Before prompting, Anki is inspected live so cards already
+in the destination deck and notes already deleted externally are skipped, and
+cards currently in a filtered deck are flagged as being removed from it.
+
+All sibling cards of each targeted note move together (creating any missing
+deck or subdeck in the same single undoable Anki operation, `Ctrl+Z` restores
+them), and deck columns and detail panes update in place in the results
+snapshot. Search again to refresh after external edits or an Anki Undo.
 
 ### Delete notes from results
 
@@ -238,16 +261,17 @@ the background and support cancellation; an active backend query finishes first.
 
 ## Reset the add-on
 
-Settings, presets, history, ignored pairs and window sizes are stored in the
-`"config"` property of **`meta.json`**.
+Settings, presets, history, permanently ignored pairs and window sizes are
+stored in the `"config"` property of **`meta.json`**.
 
 1. Locate the add-on using **Tools → Add-ons → View Files**.
 2. Close Anki completely and back up `meta.json`.
 3. Remove its entire `"config"` property, keeping the other properties and valid JSON.
 4. Reopen Anki.
 
-This resets the add-on's local state. Notes and tags already applied are unchanged.
-`config.json` contains shared defaults; it is not the file to clear.
+This resets the add-on's local state. Notes, tags, and deck changes already
+applied are unchanged. `config.json` contains shared defaults; it is not the
+file to clear.
 
 ## Development and testing
 
@@ -264,11 +288,14 @@ Keep `config.json`, `manifest.json`, runtime modules and test sources in version
 control. `.gitignore` excludes personal Anki state, Python caches, local reports,
 packages and generated QA outputs. It keeps the `.qa` scripts and documentation.
 
-Build a clean upload package with:
+Build a clean upload package (reads `human_version` from `manifest.json` and
+packs only the explicit runtime allowlist into `dist/`):
 
 ```powershell
-python -B build_release.py --version 0.1.0
+python -B build_release.py
 ```
+
+See [CHANGELOG.md](CHANGELOG.md) for release history.
 
 ## License
 
