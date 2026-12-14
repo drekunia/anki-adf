@@ -267,7 +267,7 @@ class SnapshotPruningTests(unittest.TestCase):
         self.assertEqual(pruned['overlap'][1]['matched'], 2)
 
     def test_prune_cross_source_pivot_resolves_group_even_with_two_other_notes(self):
-        # Cross mode: note 1 (Source A) vs notes 3, 4 (Source B). Deleting 1 removes all cross pairs.
+        # Cross mode: note 1 (Source A) vs notes 3, 4 (Source B). Deleting 1 removes all cross matches.
         col = Collection()
         del col.notes[2]
         result = service.scan_collection(col, config(mode='cross'))
@@ -276,7 +276,7 @@ class SnapshotPruningTests(unittest.TestCase):
         self.assertEqual(pruned['matches'], [])
         self.assertEqual(group_matches(pruned['matches']), [])
 
-    def test_prune_note_in_multiple_groups_updates_every_affected_group(self):
+    def _multi_group_scan(self):
         col = Collection()
         col.notes = {
             1: Note(1, {'Expression': 'alpha', 'ExpressionReading': 'beta'}, 'Kiku', 1),
@@ -288,7 +288,10 @@ class SnapshotPruningTests(unittest.TestCase):
             {'model': 'Kiku', 'field': 'Expression', 'deck': None},
             {'model': 'Kiku', 'field': 'ExpressionReading', 'deck': None},
         ]}
-        result = service.scan_collection(col, cfg)
+        return service.scan_collection(col, cfg)
+
+    def test_prune_note_in_multiple_groups_updates_every_affected_group(self):
+        result = self._multi_group_scan()
         groups_before = {g['value']: set(g['notes']) for g in group_matches(result['matches'])}
         self.assertEqual(groups_before, {'alpha': {1, 2}, 'beta': {1, 3, 4}, 'gamma': {3, 4}})
         pruned = prune_deleted_notes(result, [1])
@@ -297,18 +300,7 @@ class SnapshotPruningTests(unittest.TestCase):
         self.assertEqual(groups_after, {'beta': {3, 4}, 'gamma': {3, 4}})
 
     def test_groups_losing_all_notes_counts_only_fully_deleted_groups(self):
-        col = Collection()
-        col.notes = {
-            1: Note(1, {'Expression': 'alpha', 'ExpressionReading': 'beta'}, 'Kiku', 1),
-            2: Note(2, {'Expression': 'alpha', 'ExpressionReading': 'other'}, 'Kiku', 1),
-            3: Note(3, {'Expression': 'gamma', 'ExpressionReading': 'beta'}, 'Kiku', 1),
-            4: Note(4, {'Expression': 'gamma', 'ExpressionReading': 'beta'}, 'Kiku', 1),
-        }
-        cfg = {'operation': 'collection', 'mode': 'all', 'sources': [
-            {'model': 'Kiku', 'field': 'Expression', 'deck': None},
-            {'model': 'Kiku', 'field': 'ExpressionReading', 'deck': None},
-        ]}
-        groups = group_matches(service.scan_collection(col, cfg)['matches'])
+        groups = group_matches(self._multi_group_scan()['matches'])
         # Groups: alpha={1, 2}, beta={1, 3, 4}, gamma={3, 4}
         self.assertEqual(groups_losing_all_notes(groups, [1]), 0)
         self.assertEqual(groups_losing_all_notes(groups, [1, 2]), 1)  # alpha only

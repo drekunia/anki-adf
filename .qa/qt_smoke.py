@@ -1,7 +1,7 @@
 import os, sys, types, copy, importlib.util
 from pathlib import Path
 os.environ['QT_QPA_PLATFORM'] = 'offscreen'
-anki_dir = next((Path(p) for p in (os.environ.get('ANKI_DIR'), r'C:\Program Files\Anki', os.path.join(os.environ.get('LOCALAPPDATA', ''), 'Programs', 'Anki')) if p and (Path(p) / 'app_packages' / 'PyQt6' / 'Qt6' / 'bin').exists()), Path(r'C:\Program Files\Anki'))
+anki_dir = Path(os.environ.get('ANKI_DIR', r'C:\Program Files\Anki'))
 qt_dll = os.add_dll_directory(str(anki_dir / 'app_packages' / 'PyQt6' / 'Qt6' / 'bin'))
 from PyQt6 import QtWidgets, QtGui, QtCore
 app = QtWidgets.QApplication([])
@@ -388,6 +388,20 @@ assert 'ALL copies' not in prompts[-1][0], prompts[-1][0]
 assert 302 not in bulk_col.notes and 301 in bulk_col.notes and 305 in bulk_col.notes
 # alpha and gamma resolved; only beta (reading-mismatch) remains!
 assert [g['value'] for g in bulk_dialog.groups] == ['beta']
+# All-stale bulk delete: delete remaining beta notes externally, opt in reading mismatches, click Bulk Delete.
+bulk_dialog.side.setCurrentIndex(0)
+bulk_dialog.review_options['reading-mismatch'].setChecked(True)
+assert bulk_dialog.targets() == {303, 304}
+del bulk_col.notes[303]
+del bulk_col.notes[304]
+prompts_before = len(prompts)
+messages_before = len(messages)
+bulk_dialog.delete_button.click()
+assert len(prompts) == prompts_before, 'All-stale bulk delete must not prompt to delete 0 notes'
+assert len(messages) == messages_before + 1 and '2 notes were already deleted' in messages[-1][0], messages[-1]
+assert not bulk_dialog.groups
+assert bulk_dialog.detail_title.text() == 'All duplicates from this scan have been resolved.'
+messages.clear()
 bulk_dialog.close()
 result_module.askUser = orig_ask
 browser.editor = None

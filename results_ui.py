@@ -27,6 +27,10 @@ ROLE = Qt.ItemDataRole.UserRole
 _open_results = set()
 
 
+def _plural(count, singular, plural=None):
+    return f"{count:,} {singular if count == 1 else (plural or singular + 's')}"
+
+
 def added(nid):
     try:
         return datetime.fromtimestamp(nid / 1000).astimezone().strftime('%Y-%m-%d %H:%M')
@@ -265,21 +269,43 @@ class ResultsDialog(QDialog):
             if reset or not available:
                 box.setChecked(False)
 
+    def _capture_view_state(self):
+        visible_order = [
+            self.groups[self.tree.topLevelItem(i).data(0, ROLE)]['value']
+            for i in range(self.tree.topLevelItemCount())
+            if not self.tree.topLevelItem(i).isHidden()
+        ]
+        current_value, current_pos = None, None
+        if self.current_group is not None and self.current_group < len(self.groups):
+            current_value = self.groups[self.current_group]['value']
+            if current_value in visible_order:
+                current_pos = visible_order.index(current_value)
+        checked_by_value = {
+            self.groups[idx]['value']: set(nids)
+            for idx, nids in self.checked.items() if nids and idx < len(self.groups)
+        }
+        return {'visible_order': visible_order, 'current_value': current_value,
+                'current_pos': current_pos, 'checked_by_value': checked_by_value}
+
+    def _pick_focus_item(self, visible_items, state):
+        if state is None:
+            return visible_items[0]
+        by_value = {self.groups[item.data(0, ROLE)]['value']: item for item in visible_items}
+        if state['current_value'] in by_value:
+            return by_value[state['current_value']]
+        pos = state['current_pos']
+        if pos is not None:
+            for value in state['visible_order'][pos + 1:]:
+                if value in by_value:
+                    return by_value[value]
+            for value in reversed(state['visible_order'][:pos]):
+                if value in by_value:
+                    return by_value[value]
+        return visible_items[0]
+
     def populate(self, preserve=False):
-        visible_order, current_value, current_pos, checked_by_value = [], None, None, {}
-        if preserve:
-            for i in range(self.tree.topLevelItemCount()):
-                item = self.tree.topLevelItem(i)
-                if not item.isHidden():
-                    visible_order.append(self.groups[item.data(0, ROLE)]['value'])
-            if self.current_group is not None and self.current_group < len(self.groups):
-                current_value = self.groups[self.current_group]['value']
-                if current_value in visible_order:
-                    current_pos = visible_order.index(current_value)
-            checked_by_value = {
-                self.groups[idx]['value']: set(nids)
-                for idx, nids in self.checked.items() if nids and idx < len(self.groups)
-            }
+        state = self._capture_view_state() if preserve else None
+        checked_by_value = state['checked_by_value'] if state else {}
         self.updating = True
         self.groups = group_matches(self.result['matches'])
         self.tree.clear()
@@ -295,10 +321,10 @@ class ResultsDialog(QDialog):
             kept = checked_by_value.get(group['value'], set()) & set(group['notes']) if preserve else set()
             if kept:
                 self.checked[index] = kept
-                state = Qt.CheckState.Checked if len(kept) == len(group['notes']) else Qt.CheckState.PartiallyChecked
+                check_state = Qt.CheckState.Checked if len(kept) == len(group['notes']) else Qt.CheckState.PartiallyChecked
             else:
-                state = Qt.CheckState.Unchecked
-            item.setCheckState(0, state)
+                check_state = Qt.CheckState.Unchecked
+            item.setCheckState(0, check_state)
             item.setToolTip(0, group['value'])
             for column in range(1, 5):
                 item.setToolTip(column, item.text(column))
@@ -322,23 +348,7 @@ class ResultsDialog(QDialog):
         if not visible_items:
             self._clear_details('Select a duplicate group to inspect its notes.')
             return
-        target = None
-        if preserve:
-            by_value = {self.groups[item.data(0, ROLE)]['value']: item for item in visible_items}
-            if current_value in by_value:
-                target = by_value[current_value]
-            elif current_pos is not None:
-                for value in visible_order[current_pos + 1:]:
-                    if value in by_value:
-                        target = by_value[value]
-                        break
-                if target is None:
-                    for value in reversed(visible_order[:current_pos]):
-                        if value in by_value:
-                            target = by_value[value]
-                            break
-        if target is None:
-            target = visible_items[0]
+        target = self._pick_focus_item(visible_items, state)
         self.tree.setCurrentItem(target)
         if self.current_group != target.data(0, ROLE):
             self.group_changed(target, None)
@@ -507,7 +517,7 @@ class ResultsDialog(QDialog):
         self.checked_label.setText(f'{groups:,} groups selected · {checked:,} notes checked · {len(ids):,} target notes ({len(ids)-old:,} untagged, {old:,} already tagged)')
         self.tag_button.setText(f'Tag {len(ids):,} notes')
         self.tag_button.setEnabled(bool(ids) and bool(tag) and not re.search(r'\s', tag))
-        self.delete_button.setText(f"Delete {len(ids):,} {'note' if len(ids) == 1 else 'notes'}…")
+        self.delete_button.setText(f"Delete {_plural(len(ids), 'note')}…")
         self.delete_button.setEnabled(bool(ids))
 
     def group_clicked(self, item, _column):
@@ -523,13 +533,19 @@ class ResultsDialog(QDialog):
     def open_group(self, index):
         if index is not None: self.open_ids(sorted(self.groups[index]['notes']))
 
+    def _after_browser_saved(self, callback):
+        browser = self.parentWidget()
+        if browser is not None and getattr(browser, 'editor', None) is not None:
+            browser.editor.call_after_note_saved(callback)
+        else:
+            callback()
+
     def open_ids(self, ids):
         browser = self.parentWidget()
         def show_notes():
             browser.search_for('nid:' + ','.join(map(str, ids)))
             browser_window(browser)
-        if browser.editor is not None: browser.editor.call_after_note_saved(show_notes)
-        else: show_notes()
+        self._after_browser_saved(show_notes)
 
     def ignore_selected(self):
         pairs = {tuple(sorted((m['left_note_id'], m['right_note_id']))) for group, checked in self.checked_groups()
@@ -600,7 +616,6 @@ class ResultsDialog(QDialog):
         requested = sorted({nid for nid in ids if nid is not None})
         if not requested:
             return
-        browser = self.parentWidget()
         def start():
             def inspect(col):
                 live, missing = [], []
@@ -629,34 +644,28 @@ class ResultsDialog(QDialog):
                     self.result = prune_deleted_notes(self.result, missing)
                     self.populate(preserve=True)
                     if not live:
-                        noun = 'note was' if len(missing) == 1 else 'notes were'
-                        showInfo(f'{len(missing):,} {noun} already deleted in Anki. Removed from these results.', parent=self)
+                        showInfo(f"{_plural(len(missing), 'note was', 'notes were')} already deleted in Anki. Removed from these results.", parent=self)
                         return
-                n, c, r = len(live), info['cards'], info['reviewed']
-                lines = [f"Delete {n:,} {'note' if n == 1 else 'notes'} ({c:,} {'card' if c == 1 else 'cards'}, {r:,} with review history)?"]
+                live_count, card_count, reviewed_count = len(live), info['cards'], info['reviewed']
+                lines = [f"Delete {_plural(live_count, 'note')} ({_plural(card_count, 'card')}, {reviewed_count:,} with review history)?"]
                 if missing:
-                    noun = 'note was' if len(missing) == 1 else 'notes were'
-                    lines.append(f'{len(missing):,} {noun} already deleted and removed from these results.')
+                    lines.append(f"{_plural(len(missing), 'note was', 'notes were')} already deleted and removed from these results.")
                 if full_groups:
-                    group_noun = 'group' if full_groups == 1 else 'groups'
-                    lines.append(f'Warning: this will delete ALL copies in {full_groups:,} {group_noun}, leaving 0 notes for those values.')
+                    lines.append(f"Warning: this will delete ALL copies in {_plural(full_groups, 'group')}, leaving 0 notes for those values.")
                 lines.append('All cards and review history for deleted notes will be removed. Undo is available in Anki.')
                 if not askUser('\n'.join(lines), parent=self, defaultno=True):
                     return
                 def success(_):
                     self.result = prune_deleted_notes(self.result, live)
                     self.populate(preserve=True)
-                    tooltip(f"Deleted {n:,} {'note' if n == 1 else 'notes'}.", parent=self)
+                    tooltip(f"Deleted {_plural(live_count, 'note')}.", parent=self)
                 CollectionOp(parent=self, op=lambda col: col.remove_notes(live)).success(success).failure(
                     lambda exc: showWarning(f'Could not delete notes:\n{exc}', parent=self)).run_in_background()
 
             QueryOp(parent=self, op=inspect, success=confirm).failure(
-                lambda exc: showWarning(f'Could not inspect selected notes:\n{exc}', parent=self)).run_in_background()
+                lambda exc: showWarning(f'Could not inspect target notes:\n{exc}', parent=self)).run_in_background()
 
-        if browser is not None and getattr(browser, 'editor', None) is not None:
-            browser.editor.call_after_note_saved(start)
-        else:
-            start()
+        self._after_browser_saved(start)
 
     def save_geometry(self, *_):
         data = settings()
